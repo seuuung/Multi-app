@@ -73,7 +73,15 @@ jobs:
             exit 1
           fi
           KEYSTORE_PATH="${RUNNER_TEMP}/multiclone-release.jks"
-          printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$KEYSTORE_PATH"
+          export KEYSTORE_PATH
+          python3 - <<'PY'
+          import base64, os, pathlib, re
+          raw_b64 = re.sub(r"\s+", "", os.environ["ANDROID_KEYSTORE_BASE64"])
+          data = base64.b64decode(raw_b64)
+          out = pathlib.Path(os.environ["KEYSTORE_PATH"])
+          out.write_bytes(data)
+          print(f"Decoded keystore bytes: {len(data)}")
+          PY
           echo "path=${KEYSTORE_PATH}" >> "$GITHUB_OUTPUT"
 
       - name: Assemble signed release APK
