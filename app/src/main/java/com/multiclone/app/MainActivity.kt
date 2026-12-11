@@ -7,6 +7,7 @@ import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.animateColorAsState
@@ -59,6 +60,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.multiclone.app.domain.model.UpdateStatus
 import com.multiclone.app.domain.model.UpdateUiState
 import com.multiclone.app.domain.model.WebProfile
+import com.multiclone.app.engine.workprofile.WorkProfileAdminReceiver
 import com.multiclone.app.ui.components.AppleSheetHandle
 import com.multiclone.app.ui.components.TossHairlineDivider
 import com.multiclone.app.ui.components.TossPrimaryButton
@@ -85,19 +87,45 @@ class MainActivity : ComponentActivity() {
         MultiCloneViewModel.Factory((application as MultiCloneApplication).container)
     }
 
+    private val workProfileProvisionLauncher = registerForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) {
+        viewModel.refreshWorkProfile()
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        val openWorkTab = intent.getBooleanExtra(WorkProfileAdminReceiver.EXTRA_OPEN_WORK_TAB, false) ||
+            (application as MultiCloneApplication).container.workProfileManager.isProfileOwnerNow()
 
         setContent {
             MultiCloneTheme {
                 MultiCloneRoot(
                     viewModel = viewModel,
+                    openWorkTabInitially = openWorkTab,
                     onLaunchInstalledPackage = { packageName -> launchInstalledApp(packageName) },
                     onUninstallPackage = { packageName -> requestUninstallApp(packageName) },
                     onOpenWebProfile = { profile -> openWebProfile(profile) },
                     onOpenInstallPermissionSettings = {
                         startActivity(viewModel.buildInstallPermissionIntent())
+                    },
+                    onProvisionWorkProfile = {
+                        runCatching {
+                            workProfileProvisionLauncher.launch(viewModel.buildProvisionWorkProfileIntent())
+                        }.onFailure { err ->
+                            Toast.makeText(
+                                this,
+                                "직장 공간 생성 화면을 열 수 없습니다: ${err.message}",
+                                Toast.LENGTH_LONG
+                            ).show()
+                        }
+                    },
+                    onOpenWorkProfileSettings = {
+                        runCatching { startActivity(viewModel.buildWorkProfileSettingsIntent()) }
+                            .onFailure {
+                                Toast.makeText(this, "설정 화면을 열 수 없습니다.", Toast.LENGTH_SHORT).show()
+                            }
                     },
                     onStartConfirmInstall = { confirmIntent ->
                         runCatching { startActivity(confirmIntent) }
@@ -121,6 +149,7 @@ class MainActivity : ComponentActivity() {
         super.onResume()
         viewModel.refreshSettings()
         viewModel.refreshClonedAppStatuses()
+        viewModel.refreshWorkProfile()
     }
 
     private fun launchInstalledApp(packageName: String) {
@@ -152,14 +181,19 @@ class MainActivity : ComponentActivity() {
 @Composable
 private fun MultiCloneRoot(
     viewModel: MultiCloneViewModel,
+    openWorkTabInitially: Boolean,
     onLaunchInstalledPackage: (String) -> Unit,
     onUninstallPackage: (String) -> Unit,
     onOpenWebProfile: (WebProfile) -> Unit,
     onOpenInstallPermissionSettings: () -> Unit,
+    onProvisionWorkProfile: () -> Unit,
+    onOpenWorkProfileSettings: () -> Unit,
     onStartConfirmInstall: (Intent) -> Unit,
     onShowToast: (String) -> Unit
 ) {
-    var selectedTab by rememberSaveable { mutableStateOf(MainTab.HOME) }
+    var selectedTab by rememberSaveable {
+        mutableStateOf(if (openWorkTabInitially) MainTab.APP_CLONE else MainTab.HOME)
+    }
 
     val clonedApps by viewModel.clonedApps.collectAsStateWithLifecycle()
     val webProfiles by viewModel.webProfiles.collectAsStateWithLifecycle()
@@ -175,6 +209,7 @@ private fun MultiCloneRoot(
     val syncProgress by viewModel.syncProgress.collectAsStateWithLifecycle()
     val settingsState by viewModel.settingsState.collectAsStateWithLifecycle()
     val updateState by viewModel.updateState.collectAsStateWithLifecycle()
+    val workProfileState by viewModel.workProfileState.collectAsStateWithLifecycle()
 
     LaunchedEffect(Unit) {
         viewModel.toastMessages.collect { onShowToast(it) }
@@ -238,14 +273,24 @@ private fun MultiCloneRoot(
                     canInstallPackages = settingsState.canInstallPackages,
                     draft = selectedDraft,
                     cloneProgress = cloneProgress,
+                    workProfileState = workProfileState,
+                    initialSubTabIndex = if (openWorkTabInitially) 1 else 0,
                     onRefresh = { viewModel.loadInstalledApps(includeSystemApps) },
+                    onRefreshWorkProfile = viewModel::refreshWorkProfile,
                     onToggleSystemApps = { viewModel.loadInstalledApps(it) },
                     onSelectApp = viewModel::selectAppForClone,
                     onUpdateTargetName = viewModel::updateDraftAppName,
                     onUpdateTargetPackage = viewModel::updateDraftPackageName,
                     onStartClone = viewModel::startClone,
                     onDismissDraft = viewModel::dismissCloneDraft,
-                    onOpenInstallPermissionSettings = onOpenInstallPermissionSettings
+                    onOpenInstallPermissionSettings = onOpenInstallPermissionSettings,
+                    onProvisionWorkProfile = onProvisionWorkProfile,
+                    onOpenWorkProfileSettings = onOpenWorkProfileSettings,
+                    onOpenMultiCloneInWorkProfile = viewModel::openMultiCloneInWorkProfile,
+                    onOpenWorkPlayStore = viewModel::openWorkPlayStore,
+                    onLaunchWorkApp = viewModel::launchWorkApp,
+                    onInstallOriginalApkIntoWork = viewModel::installOriginalApkIntoWorkProfile,
+                    onRemoveWorkProfile = viewModel::removeManagedWorkProfile
                 )
 
                 MainTab.WEB_CONTAINER -> WebContainerScreen(

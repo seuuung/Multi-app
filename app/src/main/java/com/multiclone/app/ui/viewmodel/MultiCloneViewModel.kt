@@ -16,6 +16,8 @@ import com.multiclone.app.domain.model.InstalledAppInfo
 import com.multiclone.app.domain.model.UpdateStatus
 import com.multiclone.app.domain.model.UpdateUiState
 import com.multiclone.app.domain.model.WebProfile
+import com.multiclone.app.domain.model.WorkProfileAppInfo
+import com.multiclone.app.domain.model.WorkProfileUiState
 import com.multiclone.app.engine.apk.InstallEvent
 import com.multiclone.app.engine.apk.InstallEventBus
 import com.multiclone.app.engine.update.UpdateCheckResult
@@ -106,6 +108,9 @@ class MultiCloneViewModel(
     private val _updateState = MutableStateFlow(loadInitialUpdateState())
     val updateState: StateFlow<UpdateUiState> = _updateState.asStateFlow()
 
+    private val _workProfileState = MutableStateFlow(WorkProfileUiState())
+    val workProfileState: StateFlow<WorkProfileUiState> = _workProfileState.asStateFlow()
+
     private val _toastMessages = MutableSharedFlow<String>(extraBufferCapacity = 8)
     val toastMessages: SharedFlow<String> = _toastMessages.asSharedFlow()
 
@@ -119,6 +124,7 @@ class MultiCloneViewModel(
     init {
         loadInstalledApps()
         refreshSettings()
+        refreshWorkProfile()
         observeInstallEvents()
         observeClonedAppStatuses()
         if (container.updateConfigStore.isAutoCheckEnabled()) {
@@ -703,6 +709,71 @@ class MultiCloneViewModel(
             "현재 런처에서 홈 화면 바로가기 추가를 지원하지 않습니다."
         }
         _toastMessages.tryEmit(msg)
+    }
+
+    fun refreshWorkProfile() {
+        viewModelScope.launch {
+            _workProfileState.update { it.copy(isLoading = true) }
+            val state = runCatching { container.workProfileManager.inspectState() }
+                .getOrElse { err ->
+                    WorkProfileUiState(
+                        isLoading = false,
+                        statusMessage = "직장 공간 상태를 확인하지 못했습니다: ${err.message}"
+                    )
+                }
+            _workProfileState.value = state
+        }
+    }
+
+    fun buildProvisionWorkProfileIntent(): Intent {
+        return container.workProfileManager.buildProvisionWorkProfileIntent()
+    }
+
+    fun buildWorkProfileSettingsIntent(): Intent {
+        return container.workProfileManager.buildWorkProfileSettingsIntent()
+    }
+
+    fun launchWorkApp(app: WorkProfileAppInfo) {
+        val launched = container.workProfileManager.launchWorkApp(app)
+        if (!launched) {
+            _toastMessages.tryEmit("'${app.appName}' 앱을 실행할 수 없습니다.")
+        }
+    }
+
+    fun openMultiCloneInWorkProfile() {
+        val opened = container.workProfileManager.openMultiCloneInWorkProfile()
+        if (!opened) {
+            _toastMessages.tryEmit("직장 공간의 MultiClone을 열 수 없습니다.")
+        }
+    }
+
+    fun openWorkPlayStore(targetPackageName: String? = null) {
+        val opened = container.workProfileManager.openWorkPlayStore(targetPackageName)
+        if (!opened) {
+            _toastMessages.tryEmit("직장 공간에 Play Store가 없거나 열 수 없습니다.")
+        }
+    }
+
+    fun installOriginalApkIntoWorkProfile(app: InstalledAppInfo) {
+        viewModelScope.launch {
+            runCatching {
+                container.workProfileManager.installOriginalApkIntoWorkProfile(app)
+            }.onSuccess {
+                _toastMessages.tryEmit("'${app.appName}' 설치 확인 창을 열어 주세요.")
+            }.onFailure { err ->
+                _toastMessages.tryEmit(err.message ?: "직장 공간 APK 설치 요청 실패")
+            }
+        }
+    }
+
+    fun removeManagedWorkProfile() {
+        val removed = container.workProfileManager.removeManagedWorkProfile()
+        if (removed) {
+            _toastMessages.tryEmit("MultiClone 직장 공간 삭제를 요청했습니다.")
+            refreshWorkProfile()
+        } else {
+            _toastMessages.tryEmit("직장 공간 내부의 MultiClone에서만 삭제할 수 있습니다.")
+        }
     }
 
     fun buildInstallPermissionIntent(): Intent {

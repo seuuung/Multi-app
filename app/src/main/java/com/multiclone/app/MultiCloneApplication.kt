@@ -13,6 +13,7 @@ import com.multiclone.app.engine.update.AppUpdateManager
 import com.multiclone.app.engine.update.UpdateConfigStore
 import com.multiclone.app.engine.web.WebProfileManager
 import com.multiclone.app.engine.web.WebShortcutManager
+import com.multiclone.app.engine.workprofile.WorkProfileManager
 
 class AppContainer(application: Application) {
     val selfPackageName: String = application.packageName
@@ -39,6 +40,11 @@ class AppContainer(application: Application) {
         context = application,
         configStore = updateConfigStore,
         installer = splitApkInstaller
+    )
+
+    val workProfileManager = WorkProfileManager(
+        context = application,
+        splitApkInstaller = splitApkInstaller
     )
 }
 
