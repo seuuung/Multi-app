@@ -84,6 +84,10 @@ class GitHubReleaseClientTest {
                         writeResponse(out, 404, "Not Found", body = """{"message":"Not Found"}""".toByteArray())
                         return
                     }
+                    if (headers["if-none-match"] == "\"etag-v102\"") {
+                        writeResponse(out, 304, "Not Modified")
+                        return
+                    }
                     val expectedSha = sha256Hex(sampleApkBytes)
                     val payload = """
                         {
@@ -104,7 +108,50 @@ class GitHubReleaseClientTest {
                           ]
                         }
                     """.trimIndent().toByteArray()
-                    writeResponse(out, 200, "OK", body = payload)
+                    writeResponse(
+                        out,
+                        200,
+                        "OK",
+                        extraHeaders = mapOf("ETag" to "\"etag-v102\""),
+                        body = payload
+                    )
+                }
+
+                "/repos/seuuung/RateLimited-app/releases/latest" -> {
+                    writeResponse(
+                        out,
+                        403,
+                        "Forbidden",
+                        body = """{"message":"API rate limit exceeded for 193.148.16.3"}""".toByteArray()
+                    )
+                }
+
+                "/seuuung/RateLimited-app/releases/latest" -> {
+                    writeResponse(
+                        out,
+                        302,
+                        "Found",
+                        extraHeaders = mapOf("Location" to "$baseUrl/seuuung/RateLimited-app/releases/tag/v1.0.6")
+                    )
+                }
+
+                "/seuuung/RateLimited-app/releases/expanded_assets/v1.0.6" -> {
+                    val expectedSha = sha256Hex(sampleApkBytes)
+                    val html = """
+                        <ul>
+                          <li>
+                            <a href="/seuuung/RateLimited-app/releases/download/v1.0.6/MultiClone-v1.0.6-release.apk">
+                              MultiClone-v1.0.6-release.apk
+                            </a>
+                            <span>sha256:$expectedSha</span>
+                          </li>
+                        </ul>
+                    """.trimIndent().toByteArray()
+                    writeResponse(out, 200, "OK", body = html)
+                }
+
+                "/seuuung/RateLimited-app/releases/download/v1.0.6/MultiClone-v1.0.6-release.apk" -> {
+                    writeResponse(out, 200, "OK", body = sampleApkBytes)
                 }
 
                 "/repos/seuuung/Multi-app/releases/assets/999" -> {
@@ -243,6 +290,58 @@ class GitHubReleaseClientTest {
         }
         assertNotNull(thrown)
         assertTrue(thrown!!.message!!.contains("HTTPS"))
+    }
+
+    @Test
+    fun etagConditionalRequest_reusesCachedReleaseOn304() = runTest {
+        val client = GitHubReleaseClient(apiBaseUrl = baseUrl, webBaseUrl = baseUrl, requireHttps = false)
+        val first = client.fetchLatestReleaseWithCache(
+            repoSlug = "seuuung/Multi-app",
+            token = "secret_pat_123",
+            cachedEtag = null,
+            cachedJson = null
+        )
+        assertEquals("\"etag-v102\"", first.etag)
+        assertNotNull(first.rawJson)
+        assertTrue(!first.fromCache304)
+
+        val second = client.fetchLatestReleaseWithCache(
+            repoSlug = "seuuung/Multi-app",
+            token = "secret_pat_123",
+            cachedEtag = first.etag,
+            cachedJson = first.rawJson
+        )
+        assertTrue(second.fromCache304)
+        assertEquals("v1.0.2", second.release.tagName)
+        assertEquals("MultiClone-v1.0.2-release.apk", second.release.apkAsset?.name)
+    }
+
+    @Test
+    fun publicRepoRateLimit403_fallsBackToWebReleaseAndDownloadsApkWithSha256() = runTest {
+        val client = GitHubReleaseClient(apiBaseUrl = baseUrl, webBaseUrl = baseUrl, requireHttps = false)
+        val result = client.fetchLatestReleaseWithCache(
+            repoSlug = "seuuung/RateLimited-app",
+            token = null,
+            cachedEtag = null,
+            cachedJson = null
+        )
+
+        assertTrue(result.fromWebFallback)
+        assertEquals("v1.0.6", result.release.tagName)
+        val asset = result.release.apkAsset
+        assertNotNull(asset)
+        assertEquals("MultiClone-v1.0.6-release.apk", asset!!.name)
+        assertEquals(sha256Hex(sampleApkBytes), asset.sha256Digest)
+
+        val outFile = File(tempFolder.root, "fallback.apk")
+        client.downloadReleaseApk(
+            asset = asset,
+            token = null,
+            destinationFile = outFile,
+            onProgress = {}
+        )
+        assertTrue(outFile.exists())
+        assertEquals(sampleApkBytes.size.toLong(), outFile.length())
     }
 
     private fun sha256Hex(bytes: ByteArray): String {

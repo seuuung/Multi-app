@@ -25,8 +25,18 @@ class AppUpdateManager(
     suspend fun checkForUpdate(): UpdateCheckResult {
         val repoSlug = configStore.getRepoSlug()
         val token = configStore.getDecryptedToken()
+        val cached = configStore.getCachedRelease(repoSlug)
         return try {
-            val release = releaseClient.fetchLatestRelease(repoSlug, token)
+            val result = releaseClient.fetchLatestReleaseWithCache(
+                repoSlug = repoSlug,
+                token = token,
+                cachedEtag = cached?.first,
+                cachedJson = cached?.second
+            )
+            if (!result.fromCache304 && !result.etag.isNullOrBlank() && !result.rawJson.isNullOrBlank()) {
+                configStore.saveCachedRelease(repoSlug, result.etag, result.rawJson)
+            }
+            val release = result.release
             if (ReleaseVersionComparator.isNewer(release.versionName, BuildConfig.VERSION_NAME)) {
                 UpdateCheckResult.UpdateAvailable(release)
             } else {

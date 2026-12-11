@@ -26,7 +26,12 @@ class UpdateConfigStore(context: Context) {
             .removePrefix("http://github.com/")
             .removeSuffix(".git")
             .trim('/')
-        prefs.edit().putString(KEY_REPO_SLUG, normalized).apply()
+        prefs.edit()
+            .putString(KEY_REPO_SLUG, normalized)
+            .remove(KEY_CACHED_REPO_SLUG)
+            .remove(KEY_CACHED_ETAG)
+            .remove(KEY_CACHED_RELEASE_JSON)
+            .apply()
     }
 
     fun isAutoCheckEnabled(): Boolean {
@@ -56,6 +61,7 @@ class UpdateConfigStore(context: Context) {
         prefs.edit()
             .putString(KEY_ENCRYPTED_TOKEN, encrypted)
             .putString(KEY_TOKEN_PREVIEW, preview)
+            .remove(KEY_CACHED_ETAG)
             .apply()
     }
 
@@ -68,6 +74,27 @@ class UpdateConfigStore(context: Context) {
         prefs.edit()
             .remove(KEY_ENCRYPTED_TOKEN)
             .remove(KEY_TOKEN_PREVIEW)
+            .remove(KEY_CACHED_ETAG)
+            .apply()
+    }
+
+    fun getCachedRelease(repoSlug: String): Pair<String, String>? {
+        val cachedSlug = prefs.getString(KEY_CACHED_REPO_SLUG, null) ?: return null
+        if (!cachedSlug.equals(repoSlug.trim().trim('/'), ignoreCase = true)) return null
+        val etag = prefs.getString(KEY_CACHED_ETAG, null)?.trim().orEmpty()
+        val json = prefs.getString(KEY_CACHED_RELEASE_JSON, null)?.trim().orEmpty()
+        if (etag.isEmpty() || json.isEmpty()) return null
+        return etag to json
+    }
+
+    fun saveCachedRelease(repoSlug: String, etag: String?, rawJson: String?) {
+        val normalizedEtag = etag?.trim().orEmpty()
+        val normalizedJson = rawJson?.trim().orEmpty()
+        if (normalizedEtag.isEmpty() || normalizedJson.isEmpty()) return
+        prefs.edit()
+            .putString(KEY_CACHED_REPO_SLUG, repoSlug.trim().trim('/'))
+            .putString(KEY_CACHED_ETAG, normalizedEtag)
+            .putString(KEY_CACHED_RELEASE_JSON, normalizedJson)
             .apply()
     }
 
@@ -85,5 +112,8 @@ class UpdateConfigStore(context: Context) {
         private const val KEY_AUTO_CHECK = "auto_check_on_startup"
         private const val KEY_ENCRYPTED_TOKEN = "encrypted_github_pat"
         private const val KEY_TOKEN_PREVIEW = "github_pat_preview"
+        private const val KEY_CACHED_REPO_SLUG = "cached_release_repo_slug"
+        private const val KEY_CACHED_ETAG = "cached_release_etag"
+        private const val KEY_CACHED_RELEASE_JSON = "cached_release_json"
     }
 }

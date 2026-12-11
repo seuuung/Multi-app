@@ -15,12 +15,23 @@ import java.security.MessageDigest
 
 class GitHubUpdateException(message: String, val httpStatus: Int? = null) : IOException(message)
 
+data class ReleaseFetchResult(
+    val release: GitHubReleaseInfo,
+    val etag: String? = null,
+    val rawJson: String? = null,
+    val fromCache304: Boolean = false,
+    val fromWebFallback: Boolean = false
+)
+
 /**
  * GitHub Releases API를 통해 공개 및 비공개 저장소의 최신 릴리스 정보를 조회하고,
  * 비공개 저장소 리다이렉트 규격(1단계 API 인증 -> 2단계 임시 URL 무인증 스트리밍)에 맞춰 APK를 다운로드합니다.
+ * - ETag(If-None-Match) 조건부 요청으로 304 응답 시 API 호출 제한을 소모하지 않습니다.
+ * - 공개 저장소에서 403/429 API 호출 제한이 걸리면 github.com 공개 릴리스 웹 경로로 자동 폴백합니다.
  */
 class GitHubReleaseClient(
     private val apiBaseUrl: String = "https://api.github.com",
+    private val webBaseUrl: String = "https://github.com",
     private val connectTimeoutMs: Int = 15_000,
     private val readTimeoutMs: Int = 30_000,
     private val requireHttps: Boolean = apiBaseUrl.startsWith("https://", ignoreCase = true)
@@ -29,7 +40,21 @@ class GitHubReleaseClient(
     suspend fun fetchLatestRelease(
         repoSlug: String,
         token: String?
-    ): GitHubReleaseInfo = withContext(Dispatchers.IO) {
+    ): GitHubReleaseInfo {
+        return fetchLatestReleaseWithCache(
+            repoSlug = repoSlug,
+            token = token,
+            cachedEtag = null,
+            cachedJson = null
+        ).release
+    }
+
+    suspend fun fetchLatestReleaseWithCache(
+        repoSlug: String,
+        token: String?,
+        cachedEtag: String?,
+        cachedJson: String?
+    ): ReleaseFetchResult = withContext(Dispatchers.IO) {
         val normalizedSlug = repoSlug.trim().trim('/')
         require(normalizedSlug.count { it == '/' } == 1) {
             "저장소 형식이 올바르지 않습니다. '소유자/저장소명' 형식으로 입력해 주세요."
@@ -45,18 +70,174 @@ class GitHubReleaseClient(
             if (!token.isNullOrBlank()) {
                 conn.setRequestProperty("Authorization", "Bearer ${token.trim()}")
             }
+            if (!cachedEtag.isNullOrBlank() && !cachedJson.isNullOrBlank()) {
+                conn.setRequestProperty("If-None-Match", cachedEtag.trim())
+            }
 
             val code = conn.responseCode
+            if (code == HttpURLConnection.HTTP_NOT_MODIFIED && !cachedJson.isNullOrBlank()) {
+                return@withContext ReleaseFetchResult(
+                    release = parseReleaseJson(cachedJson),
+                    etag = cachedEtag,
+                    rawJson = cachedJson,
+                    fromCache304 = true
+                )
+            }
             if (code == HttpURLConnection.HTTP_OK) {
                 val bodyText = conn.inputStream.bufferedReader().use { it.readText() }
-                return@withContext parseReleaseJson(bodyText)
+                val newEtag = conn.getHeaderField("ETag")?.trim()
+                return@withContext ReleaseFetchResult(
+                    release = parseReleaseJson(bodyText),
+                    etag = newEtag,
+                    rawJson = bodyText,
+                    fromCache304 = false
+                )
             }
 
             val errorBody = conn.errorStream?.bufferedReader()?.use { it.readText() }.orEmpty()
+            val isRateLimitedPublic = token.isNullOrBlank() &&
+                (code == HttpURLConnection.HTTP_FORBIDDEN || code == 429)
+            if (isRateLimitedPublic) {
+                val fallback = runCatching {
+                    fetchLatestReleaseFromPublicWeb(normalizedSlug)
+                }.getOrNull()
+                if (fallback != null) {
+                    return@withContext ReleaseFetchResult(
+                        release = fallback,
+                        etag = null,
+                        rawJson = null,
+                        fromWebFallback = true
+                    )
+                }
+            }
+
             throw mapHttpError(code, hasToken = !token.isNullOrBlank(), errorBody = errorBody)
         } finally {
             conn.disconnect()
         }
+    }
+
+    /**
+     * 공개 저장소에서 GitHub API 호출 제한(403/429)에 걸렸을 때
+     * API 할당량을 쓰지 않는 공개 웹 릴리스 리다이렉트(/releases/latest -> /releases/tag/vX.Y.Z)
+     * 및 expanded_assets HTML 조각에서 APK 다운로드 정보를 조회합니다.
+     */
+    private fun fetchLatestReleaseFromPublicWeb(normalizedSlug: String): GitHubReleaseInfo {
+        val cleanWebBase = webBaseUrl.trimEnd('/')
+        val latestUrl = "$cleanWebBase/$normalizedSlug/releases/latest"
+        enforceTransportSecurity(latestUrl)
+
+        val tagName = resolveLatestTagFromWebRedirect(latestUrl)
+            ?: throw GitHubUpdateException("공개 웹 릴리스에서 최신 태그를 찾지 못했습니다.")
+
+        val expandedAssetsUrl = "$cleanWebBase/$normalizedSlug/releases/expanded_assets/$tagName"
+        enforceTransportSecurity(expandedAssetsUrl)
+        val html = fetchTextFromWeb(expandedAssetsUrl)
+        val apkAsset = parseApkAssetFromExpandedAssetsHtml(
+            html = html,
+            webBase = cleanWebBase,
+            normalizedSlug = normalizedSlug,
+            tagName = tagName
+        )
+
+        return GitHubReleaseInfo(
+            tagName = tagName,
+            versionName = ReleaseVersionComparator.normalizeTag(tagName),
+            title = "MultiClone $tagName",
+            body = "GitHub API 호출 제한으로 공개 릴리스 웹 경로를 통해 최신 버전을 확인했습니다.",
+            publishedAt = "",
+            htmlUrl = "$cleanWebBase/$normalizedSlug/releases/tag/$tagName",
+            apkAsset = apkAsset
+        )
+    }
+
+    private fun resolveLatestTagFromWebRedirect(latestUrl: String): String? {
+        val conn = openConnection(latestUrl)
+        try {
+            conn.requestMethod = "GET"
+            conn.instanceFollowRedirects = false
+            conn.setRequestProperty("Accept", "text/html")
+            conn.setRequestProperty("User-Agent", USER_AGENT)
+            val code = conn.responseCode
+            if (code !in setOf(301, 302, 303, 307, 308)) return null
+            val rawLocation = conn.getHeaderField("Location")?.trim() ?: return null
+            val location = if (rawLocation.startsWith("/")) {
+                "${webBaseUrl.trimEnd('/')}$rawLocation"
+            } else {
+                rawLocation
+            }
+            enforceTransportSecurity(location)
+            val tagMarker = "/releases/tag/"
+            val idx = location.indexOf(tagMarker)
+            if (idx < 0) return null
+            return location.substring(idx + tagMarker.length)
+                .substringBefore('?')
+                .substringBefore('#')
+                .trim('/')
+                .takeIf { it.isNotBlank() }
+        } finally {
+            conn.disconnect()
+        }
+    }
+
+    private fun fetchTextFromWeb(url: String): String {
+        val conn = openConnection(url)
+        try {
+            conn.requestMethod = "GET"
+            conn.instanceFollowRedirects = true
+            conn.setRequestProperty("Accept", "text/html")
+            conn.setRequestProperty("User-Agent", USER_AGENT)
+            val code = conn.responseCode
+            if (code != HttpURLConnection.HTTP_OK) {
+                throw GitHubUpdateException("공개 릴리스 목록 조회 실패 (HTTP $code)", code)
+            }
+            if (requireHttps && !conn.url.protocol.equals("https", ignoreCase = true)) {
+                throw GitHubUpdateException("보안 정책상 HTTPS가 아닌 리다이렉트는 허용되지 않습니다.")
+            }
+            return conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+        } finally {
+            conn.disconnect()
+        }
+    }
+
+    internal fun parseApkAssetFromExpandedAssetsHtml(
+        html: String,
+        webBase: String,
+        normalizedSlug: String,
+        tagName: String
+    ): ReleaseAssetInfo? {
+        val escapedSlug = Regex.escape(normalizedSlug)
+        val escapedTag = Regex.escape(tagName)
+        val linkRegex = Regex(
+            """href="(/$escapedSlug/releases/download/$escapedTag/([^"?#]+\.apk))"""",
+            RegexOption.IGNORE_CASE
+        )
+        val matches = linkRegex.findAll(html).toList()
+        if (matches.isEmpty()) return null
+
+        val bestMatch = matches.sortedByDescending { m ->
+            val fileName = m.groupValues[2]
+            when {
+                fileName.contains("release", ignoreCase = true) -> 2
+                fileName.contains("universal", ignoreCase = true) -> 1
+                else -> 0
+            }
+        }.first()
+
+        val relativePath = bestMatch.groupValues[1]
+        val fileName = bestMatch.groupValues[2]
+        val nearbyEnd = (bestMatch.range.last + 1200).coerceAtMost(html.length)
+        val nearbySlice = html.substring(bestMatch.range.first, nearbyEnd)
+        val sha256 = Regex("""sha256:([0-9a-fA-F]{64})""").find(nearbySlice)?.groupValues?.get(1)
+
+        return ReleaseAssetInfo(
+            id = 0L,
+            name = fileName,
+            sizeBytes = 0L,
+            apiUrl = "",
+            browserDownloadUrl = "${webBase.trimEnd('/')}$relativePath",
+            sha256Digest = sha256
+        )
     }
 
     /**
