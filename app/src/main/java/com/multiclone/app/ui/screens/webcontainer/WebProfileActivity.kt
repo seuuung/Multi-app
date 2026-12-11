@@ -17,14 +17,17 @@ import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.Toast
-import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.fragment.app.FragmentActivity
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -37,6 +40,9 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.ArrowForward
@@ -45,12 +51,15 @@ import androidx.compose.material.icons.rounded.Computer
 import androidx.compose.material.icons.rounded.PhoneAndroid
 import androidx.compose.material.icons.rounded.PushPin
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -59,15 +68,27 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.lifecycleScope
 import com.multiclone.app.MultiCloneApplication
 import com.multiclone.app.domain.model.WebProfile
+import com.multiclone.app.engine.security.BiometricAuthHelper
+import com.multiclone.app.engine.security.PrivacyConfigStore
 import com.multiclone.app.engine.web.WebProfileManager
 import com.multiclone.app.engine.web.WebShortcutManager
+import com.multiclone.app.engine.web.WebUrlResolver
+import com.multiclone.app.ui.components.BiometricLockGateScreen
 import com.multiclone.app.ui.components.TossHairlineDivider
 import com.multiclone.app.ui.theme.AppTheme
 import com.multiclone.app.ui.theme.MultiCloneTheme
@@ -76,7 +97,7 @@ import kotlinx.coroutines.launch
 /**
  * 각 웹 프로필을 Apple Safari 스타일의 깔끔한 독립 창과 격리된 WebView Profile로 실행합니다.
  */
-class WebProfileActivity : ComponentActivity() {
+class WebProfileActivity : FragmentActivity() {
 
     private val profileManager = WebProfileManager()
     private lateinit var shortcutManager: WebShortcutManager
@@ -126,22 +147,69 @@ class WebProfileActivity : ComponentActivity() {
 
             applyTaskDescription(verifiedProfile.displayName, verifiedProfile.accentColorHex.toInt())
 
+            val container = (application as MultiCloneApplication).container
+
             setContent {
                 MultiCloneTheme {
-                    WebProfileWindowContent(
-                        profile = verifiedProfile,
-                        isMultiProfileSupported = profileManager.isMultiProfileSupported(),
-                        onPinShortcut = {
-                            val requested = shortcutManager.requestPinShortcut(verifiedProfile)
-                            val msg = if (requested) {
-                                "홈 화면 바로가기 추가를 요청했습니다."
-                            } else {
-                                "현재 런처에서 홈 화면 바로가기 고정을 지원하지 않습니다."
-                            }
-                            Toast.makeText(this@WebProfileActivity, msg, Toast.LENGTH_SHORT).show()
-                        },
-                        onClose = { finish() }
-                    )
+                    val privacyPrefs by container.privacyConfigStore.preferences.collectAsStateWithLifecycle()
+                    val isUnlocked by container.appLockSessionTracker.isUnlocked.collectAsStateWithLifecycle()
+                    var lockError by remember { mutableStateOf<String?>(null) }
+
+                    LaunchedEffect(privacyPrefs.secureWindowEnabled) {
+                        PrivacyConfigStore.applyWindowSecurity(window, privacyPrefs.secureWindowEnabled)
+                    }
+
+                    val requiresLock = privacyPrefs.biometricLockEnabled && !isUnlocked
+
+                    val triggerUnlock: () -> Unit = {
+                        lockError = null
+                        if (!BiometricAuthHelper.canAuthenticate(this@WebProfileActivity)) {
+                            container.appLockSessionTracker.markUnlocked()
+                        } else {
+                            BiometricAuthHelper.authenticate(
+                                activity = this@WebProfileActivity,
+                                title = verifiedProfile.displayName,
+                                subtitle = "지문 또는 기기 잠금으로 본인 확인 후 열 수 있어요.",
+                                onSuccess = {
+                                    lockError = null
+                                    container.appLockSessionTracker.markUnlocked()
+                                },
+                                onError = { err ->
+                                    lockError = err
+                                }
+                            )
+                        }
+                    }
+
+                    LaunchedEffect(requiresLock) {
+                        if (requiresLock) {
+                            triggerUnlock()
+                        }
+                    }
+
+                    if (requiresLock) {
+                        BiometricLockGateScreen(
+                            title = verifiedProfile.displayName,
+                            subtitle = "지문 또는 기기 잠금으로 본인 확인 후 웹 프로필을 열 수 있어요.",
+                            errorMessage = lockError,
+                            onRequestAuthenticate = triggerUnlock
+                        )
+                    } else {
+                        WebProfileWindowContent(
+                            profile = verifiedProfile,
+                            isMultiProfileSupported = profileManager.isMultiProfileSupported(),
+                            onPinShortcut = {
+                                val requested = shortcutManager.requestPinShortcut(verifiedProfile)
+                                val msg = if (requested) {
+                                    "홈 화면 바로가기 추가를 요청했습니다."
+                                } else {
+                                    "현재 런처에서 홈 화면 바로가기 고정을 지원하지 않습니다."
+                                }
+                                Toast.makeText(this@WebProfileActivity, msg, Toast.LENGTH_SHORT).show()
+                            },
+                            onClose = { finish() }
+                        )
+                    }
                 }
             }
         }
@@ -176,9 +244,39 @@ class WebProfileActivity : ComponentActivity() {
         var canGoBack by remember { mutableStateOf(false) }
         var canGoForward by remember { mutableStateOf(false) }
         var desktopMode by remember { mutableStateOf(profile.useDesktopMode) }
+        var isEditingAddress by remember { mutableStateOf(false) }
+        var addressField by remember { mutableStateOf(TextFieldValue(profile.url)) }
+        val addressFocusRequester = remember { FocusRequester() }
+        val keyboardController = LocalSoftwareKeyboardController.current
 
-        BackHandler(enabled = canGoBack) {
-            webViewRef?.goBack()
+        val submitAddress: () -> Unit = {
+            val resolved = WebUrlResolver.resolveInput(addressField.text)
+            if (resolved != null) {
+                currentUrl = resolved
+                webViewRef?.loadUrl(resolved)
+            }
+            isEditingAddress = false
+            keyboardController?.hide()
+        }
+
+        LaunchedEffect(isEditingAddress) {
+            if (isEditingAddress) {
+                addressField = TextFieldValue(
+                    text = currentUrl,
+                    selection = TextRange(0, currentUrl.length)
+                )
+                addressFocusRequester.requestFocus()
+                keyboardController?.show()
+            }
+        }
+
+        BackHandler(enabled = isEditingAddress || canGoBack) {
+            if (isEditingAddress) {
+                isEditingAddress = false
+                keyboardController?.hide()
+            } else {
+                webViewRef?.goBack()
+            }
         }
 
         Column(
@@ -194,126 +292,219 @@ class WebProfileActivity : ComponentActivity() {
                     .background(AppTheme.colors.surface)
                     .statusBarsPadding()
             ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(54.dp)
-                        .padding(horizontal = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    IconButton(
-                        onClick = { webViewRef?.goBack() },
-                        enabled = canGoBack,
-                        modifier = Modifier.size(36.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
-                            contentDescription = "뒤로",
-                            tint = if (canGoBack) AppTheme.colors.textPrimary else AppTheme.colors.textTertiary.copy(alpha = 0.4f),
-                            modifier = Modifier.size(20.dp)
-                        )
-                    }
-                    IconButton(
-                        onClick = { webViewRef?.goForward() },
-                        enabled = canGoForward,
-                        modifier = Modifier.size(36.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Rounded.ArrowForward,
-                            contentDescription = "앞으로",
-                            tint = if (canGoForward) AppTheme.colors.textPrimary else AppTheme.colors.textTertiary.copy(alpha = 0.4f),
-                            modifier = Modifier.size(20.dp)
-                        )
-                    }
-
-                    // 중앙 프로필/도메인 주소 캡슐
+                if (isEditingAddress) {
                     Row(
                         modifier = Modifier
-                            .weight(1f)
-                            .height(36.dp)
-                            .padding(horizontal = 4.dp)
-                            .clip(RoundedCornerShape(12.dp))
-                            .background(AppTheme.colors.inputBackground)
-                            .padding(horizontal = 10.dp),
+                            .fillMaxWidth()
+                            .height(54.dp)
+                            .padding(start = 12.dp, end = 6.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Box(
+                        Row(
                             modifier = Modifier
-                                .size(8.dp)
-                                .clip(CircleShape)
-                                .background(Color(profile.accentColorHex))
-                        )
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Column(modifier = Modifier.weight(1f)) {
+                                .weight(1f)
+                                .height(38.dp)
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(AppTheme.colors.inputBackground)
+                                .padding(start = 10.dp, end = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Search,
+                                contentDescription = "주소 또는 검색",
+                                tint = AppTheme.colors.textTertiary,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            BasicTextField(
+                                value = addressField,
+                                onValueChange = { addressField = it },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .focusRequester(addressFocusRequester),
+                                singleLine = true,
+                                textStyle = MaterialTheme.typography.bodyLarge.copy(
+                                    color = AppTheme.colors.textPrimary
+                                ),
+                                cursorBrush = SolidColor(AppTheme.colors.accent),
+                                keyboardOptions = KeyboardOptions(
+                                    keyboardType = KeyboardType.Uri,
+                                    imeAction = ImeAction.Go
+                                ),
+                                keyboardActions = KeyboardActions(
+                                    onGo = { submitAddress() },
+                                    onSearch = { submitAddress() },
+                                    onDone = { submitAddress() }
+                                ),
+                                decorationBox = { innerTextField ->
+                                    Box(contentAlignment = Alignment.CenterStart) {
+                                        if (addressField.text.isEmpty()) {
+                                            Text(
+                                                text = "주소 입력 또는 검색",
+                                                style = MaterialTheme.typography.bodyLarge,
+                                                color = AppTheme.colors.textTertiary,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                        innerTextField()
+                                    }
+                                }
+                            )
+                            if (addressField.text.isNotEmpty()) {
+                                IconButton(
+                                    onClick = { addressField = TextFieldValue("") },
+                                    modifier = Modifier.size(30.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Close,
+                                        contentDescription = "입력 지우기",
+                                        tint = AppTheme.colors.textTertiary,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                }
+                            }
+                        }
+
+                        Spacer(modifier = Modifier.width(4.dp))
+                        TextButton(
+                            onClick = {
+                                isEditingAddress = false
+                                keyboardController?.hide()
+                            },
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
+                        ) {
                             Text(
-                                text = profile.displayName,
-                                style = MaterialTheme.typography.labelMedium,
-                                color = AppTheme.colors.textPrimary,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
+                                text = "취소",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = AppTheme.colors.accent
                             )
                         }
-                        Text(
-                            text = Uri.parse(currentUrl).host.orEmpty().removePrefix("www."),
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = AppTheme.colors.textTertiary,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
                     }
+                } else {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(54.dp)
+                            .padding(horizontal = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        IconButton(
+                            onClick = { webViewRef?.goBack() },
+                            enabled = canGoBack,
+                            modifier = Modifier.size(36.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
+                                contentDescription = "뒤로",
+                                tint = if (canGoBack) AppTheme.colors.textPrimary else AppTheme.colors.textTertiary.copy(alpha = 0.4f),
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+                        IconButton(
+                            onClick = { webViewRef?.goForward() },
+                            enabled = canGoForward,
+                            modifier = Modifier.size(36.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Rounded.ArrowForward,
+                                contentDescription = "앞으로",
+                                tint = if (canGoForward) AppTheme.colors.textPrimary else AppTheme.colors.textTertiary.copy(alpha = 0.4f),
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
 
-                    IconButton(
-                        onClick = {
-                            desktopMode = !desktopMode
-                            webViewRef?.let { wv ->
-                                applyUserAgent(wv, desktopMode)
-                                wv.reload()
+                        // 중앙 프로필/도메인 주소 캡슐 (탭하면 주소 입력 및 검색 모드로 전환)
+                        Row(
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(36.dp)
+                                .padding(horizontal = 4.dp)
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(AppTheme.colors.inputBackground)
+                                .clickable { isEditingAddress = true }
+                                .padding(horizontal = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(8.dp)
+                                    .clip(CircleShape)
+                                    .background(Color(profile.accentColorHex))
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = Uri.parse(currentUrl).host.orEmpty().removePrefix("www.")
+                                        .ifBlank { profile.displayName },
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = AppTheme.colors.textPrimary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
                             }
-                        },
-                        modifier = Modifier.size(36.dp)
-                    ) {
-                        Icon(
-                            imageVector = if (desktopMode) Icons.Rounded.Computer else Icons.Rounded.PhoneAndroid,
-                            contentDescription = if (desktopMode) "데스크톱 모드" else "모바일 모드",
-                            tint = if (desktopMode) AppTheme.colors.accent else AppTheme.colors.textSecondary,
-                            modifier = Modifier.size(20.dp)
-                        )
-                    }
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Icon(
+                                imageVector = Icons.Rounded.Search,
+                                contentDescription = "주소 입력 또는 검색",
+                                tint = AppTheme.colors.textTertiary,
+                                modifier = Modifier.size(15.dp)
+                            )
+                        }
 
-                    IconButton(
-                        onClick = { webViewRef?.reload() },
-                        modifier = Modifier.size(36.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Refresh,
-                            contentDescription = "새로고침",
-                            tint = AppTheme.colors.textSecondary,
-                            modifier = Modifier.size(20.dp)
-                        )
-                    }
+                        IconButton(
+                            onClick = {
+                                desktopMode = !desktopMode
+                                webViewRef?.let { wv ->
+                                    applyUserAgent(wv, desktopMode)
+                                    wv.reload()
+                                }
+                            },
+                            modifier = Modifier.size(36.dp)
+                        ) {
+                            Icon(
+                                imageVector = if (desktopMode) Icons.Rounded.Computer else Icons.Rounded.PhoneAndroid,
+                                contentDescription = if (desktopMode) "데스크톱 모드" else "모바일 모드",
+                                tint = if (desktopMode) AppTheme.colors.accent else AppTheme.colors.textSecondary,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
 
-                    IconButton(
-                        onClick = onPinShortcut,
-                        modifier = Modifier.size(36.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.PushPin,
-                            contentDescription = "홈 화면 고정",
-                            tint = AppTheme.colors.textSecondary,
-                            modifier = Modifier.size(19.dp)
-                        )
-                    }
+                        IconButton(
+                            onClick = { webViewRef?.reload() },
+                            modifier = Modifier.size(36.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Refresh,
+                                contentDescription = "새로고침",
+                                tint = AppTheme.colors.textSecondary,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
 
-                    IconButton(
-                        onClick = onClose,
-                        modifier = Modifier.size(36.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Close,
-                            contentDescription = "닫기",
-                            tint = AppTheme.colors.textSecondary,
-                            modifier = Modifier.size(20.dp)
-                        )
+                        IconButton(
+                            onClick = onPinShortcut,
+                            modifier = Modifier.size(36.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.PushPin,
+                                contentDescription = "홈 화면 고정",
+                                tint = AppTheme.colors.textSecondary,
+                                modifier = Modifier.size(19.dp)
+                            )
+                        }
+
+                        IconButton(
+                            onClick = onClose,
+                            modifier = Modifier.size(36.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Close,
+                                contentDescription = "닫기",
+                                tint = AppTheme.colors.textSecondary,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
                     }
                 }
 

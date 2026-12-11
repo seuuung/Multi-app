@@ -1,6 +1,8 @@
 package com.multiclone.app
 
+import android.app.Activity
 import android.app.Application
+import android.os.Bundle
 import com.multiclone.app.data.local.AppDatabase
 import com.multiclone.app.data.repository.ClonedAppRepository
 import com.multiclone.app.data.repository.InstalledAppsRepository
@@ -9,6 +11,8 @@ import com.multiclone.app.engine.apk.ApkClonerEngine
 import com.multiclone.app.engine.apk.ApkCompatibilityAnalyzer
 import com.multiclone.app.engine.apk.ApkSignerManager
 import com.multiclone.app.engine.apk.SplitApkInstaller
+import com.multiclone.app.engine.security.AppLockSessionTracker
+import com.multiclone.app.engine.security.PrivacyConfigStore
 import com.multiclone.app.engine.update.AppUpdateManager
 import com.multiclone.app.engine.update.UpdateConfigStore
 import com.multiclone.app.engine.web.WebProfileManager
@@ -46,6 +50,9 @@ class AppContainer(application: Application) {
         context = application,
         splitApkInstaller = splitApkInstaller
     )
+
+    val privacyConfigStore = PrivacyConfigStore(application)
+    val appLockSessionTracker = AppLockSessionTracker()
 }
 
 class MultiCloneApplication : Application() {
@@ -55,5 +62,34 @@ class MultiCloneApplication : Application() {
     override fun onCreate() {
         super.onCreate()
         container = AppContainer(this)
+
+        registerActivityLifecycleCallbacks(object : ActivityLifecycleCallbacks {
+            override fun onActivityCreated(activity: Activity, savedInstanceState: Bundle?) {
+                PrivacyConfigStore.applyWindowSecurity(
+                    activity.window,
+                    container.privacyConfigStore.isSecureWindowEnabled()
+                )
+            }
+
+            override fun onActivityStarted(activity: Activity) {
+                container.appLockSessionTracker.onActivityStarted()
+            }
+
+            override fun onActivityResumed(activity: Activity) {
+                PrivacyConfigStore.applyWindowSecurity(
+                    activity.window,
+                    container.privacyConfigStore.isSecureWindowEnabled()
+                )
+            }
+
+            override fun onActivityPaused(activity: Activity) = Unit
+
+            override fun onActivityStopped(activity: Activity) {
+                container.appLockSessionTracker.onActivityStopped(activity.isChangingConfigurations)
+            }
+
+            override fun onActivitySaveInstanceState(activity: Activity, outState: Bundle) = Unit
+            override fun onActivityDestroyed(activity: Activity) = Unit
+        })
     }
 }

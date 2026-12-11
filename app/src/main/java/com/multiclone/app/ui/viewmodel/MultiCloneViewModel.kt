@@ -20,6 +20,7 @@ import com.multiclone.app.domain.model.WorkProfileAppInfo
 import com.multiclone.app.domain.model.WorkProfileUiState
 import com.multiclone.app.engine.apk.InstallEvent
 import com.multiclone.app.engine.apk.InstallEventBus
+import com.multiclone.app.engine.security.PrivacyPreferences
 import com.multiclone.app.engine.update.UpdateCheckResult
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -110,6 +111,9 @@ class MultiCloneViewModel(
 
     private val _workProfileState = MutableStateFlow(WorkProfileUiState())
     val workProfileState: StateFlow<WorkProfileUiState> = _workProfileState.asStateFlow()
+
+    val privacyPreferences: StateFlow<PrivacyPreferences> = container.privacyConfigStore.preferences
+    val isAppUnlocked: StateFlow<Boolean> = container.appLockSessionTracker.isUnlocked
 
     private val _toastMessages = MutableSharedFlow<String>(extraBufferCapacity = 8)
     val toastMessages: SharedFlow<String> = _toastMessages.asSharedFlow()
@@ -450,6 +454,30 @@ class MultiCloneViewModel(
     fun setAutoCheckOnStartup(enabled: Boolean) {
         container.updateConfigStore.setAutoCheckEnabled(enabled)
         _updateState.update { it.copy(autoCheckOnStartup = enabled) }
+    }
+
+    fun setSecureWindowEnabled(enabled: Boolean) {
+        container.privacyConfigStore.setSecureWindowEnabled(enabled)
+        val msg = if (enabled) {
+            "창 보호(최근 앱 미리보기 가림·캡처 차단)가 켜졌습니다."
+        } else {
+            "창 보호가 꺼졌습니다."
+        }
+        _toastMessages.tryEmit(msg)
+    }
+
+    fun setBiometricLockEnabled(enabled: Boolean) {
+        container.privacyConfigStore.setBiometricLockEnabled(enabled)
+        if (enabled) {
+            container.appLockSessionTracker.markUnlocked()
+            _toastMessages.tryEmit("지문·생체인증 앱 잠금이 켜졌습니다.")
+        } else {
+            _toastMessages.tryEmit("지문·생체인증 앱 잠금이 꺼졌습니다.")
+        }
+    }
+
+    fun markAppUnlocked() {
+        container.appLockSessionTracker.markUnlocked()
     }
 
     fun loadInstalledApps(includeSystem: Boolean = _includeSystemApps.value) {

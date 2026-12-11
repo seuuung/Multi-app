@@ -4,11 +4,11 @@ import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
 import android.widget.Toast
-import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
+import androidx.fragment.app.FragmentActivity
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.tween
@@ -60,8 +60,11 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.multiclone.app.domain.model.UpdateStatus
 import com.multiclone.app.domain.model.UpdateUiState
 import com.multiclone.app.domain.model.WebProfile
+import com.multiclone.app.engine.security.BiometricAuthHelper
+import com.multiclone.app.engine.security.PrivacyConfigStore
 import com.multiclone.app.engine.workprofile.WorkProfileAdminReceiver
 import com.multiclone.app.ui.components.AppleSheetHandle
+import com.multiclone.app.ui.components.BiometricLockGateScreen
 import com.multiclone.app.ui.components.TossHairlineDivider
 import com.multiclone.app.ui.components.TossPrimaryButton
 import com.multiclone.app.ui.components.TossSecondaryButton
@@ -81,7 +84,7 @@ enum class MainTab(val label: String, val icon: ImageVector) {
     SETTINGS("설정", Icons.Rounded.Settings)
 }
 
-class MainActivity : ComponentActivity() {
+class MainActivity : FragmentActivity() {
 
     private val viewModel: MultiCloneViewModel by viewModels {
         MultiCloneViewModel.Factory((application as MultiCloneApplication).container)
@@ -101,48 +104,120 @@ class MainActivity : ComponentActivity() {
 
         setContent {
             MultiCloneTheme {
-                MultiCloneRoot(
-                    viewModel = viewModel,
-                    openWorkTabInitially = openWorkTab,
-                    onLaunchInstalledPackage = { packageName -> launchInstalledApp(packageName) },
-                    onUninstallPackage = { packageName -> requestUninstallApp(packageName) },
-                    onOpenWebProfile = { profile -> openWebProfile(profile) },
-                    onOpenInstallPermissionSettings = {
-                        startActivity(viewModel.buildInstallPermissionIntent())
-                    },
-                    onProvisionWorkProfile = {
-                        runCatching {
-                            workProfileProvisionLauncher.launch(viewModel.buildProvisionWorkProfileIntent())
-                        }.onFailure { err ->
-                            Toast.makeText(
-                                this,
-                                "직장 공간 생성 화면을 열 수 없습니다: ${err.message}",
-                                Toast.LENGTH_LONG
-                            ).show()
-                        }
-                    },
-                    onOpenWorkProfileSettings = {
-                        runCatching { startActivity(viewModel.buildWorkProfileSettingsIntent()) }
-                            .onFailure {
-                                Toast.makeText(this, "설정 화면을 열 수 없습니다.", Toast.LENGTH_SHORT).show()
+                val privacyPrefs by viewModel.privacyPreferences.collectAsStateWithLifecycle()
+                val isAppUnlocked by viewModel.isAppUnlocked.collectAsStateWithLifecycle()
+                var lockErrorMessage by remember { mutableStateOf<String?>(null) }
+
+                LaunchedEffect(privacyPrefs.secureWindowEnabled) {
+                    PrivacyConfigStore.applyWindowSecurity(window, privacyPrefs.secureWindowEnabled)
+                }
+
+                val requiresLock = privacyPrefs.biometricLockEnabled && !isAppUnlocked
+
+                val triggerUnlock: () -> Unit = {
+                    lockErrorMessage = null
+                    if (!BiometricAuthHelper.canAuthenticate(this)) {
+                        viewModel.markAppUnlocked()
+                    } else {
+                        BiometricAuthHelper.authenticate(
+                            activity = this,
+                            title = "MultiClone 잠금 해제",
+                            subtitle = "지문 또는 기기 잠금으로 본인 확인해 주세요.",
+                            onSuccess = {
+                                lockErrorMessage = null
+                                viewModel.markAppUnlocked()
+                            },
+                            onError = { err ->
+                                lockErrorMessage = err
                             }
-                    },
-                    onStartConfirmInstall = { confirmIntent ->
-                        runCatching { startActivity(confirmIntent) }
-                            .onFailure {
+                        )
+                    }
+                }
+
+                LaunchedEffect(requiresLock) {
+                    if (requiresLock) {
+                        triggerUnlock()
+                    }
+                }
+
+                if (requiresLock) {
+                    BiometricLockGateScreen(
+                        errorMessage = lockErrorMessage,
+                        onRequestAuthenticate = triggerUnlock
+                    )
+                } else {
+                    MultiCloneRoot(
+                        viewModel = viewModel,
+                        openWorkTabInitially = openWorkTab,
+                        onLaunchInstalledPackage = { packageName -> launchInstalledApp(packageName) },
+                        onUninstallPackage = { packageName -> requestUninstallApp(packageName) },
+                        onOpenWebProfile = { profile -> openWebProfile(profile) },
+                        onOpenInstallPermissionSettings = {
+                            startActivity(viewModel.buildInstallPermissionIntent())
+                        },
+                        onToggleBiometricLock = { desiredEnabled ->
+                            handleToggleBiometricLock(desiredEnabled)
+                        },
+                        onProvisionWorkProfile = {
+                            runCatching {
+                                workProfileProvisionLauncher.launch(viewModel.buildProvisionWorkProfileIntent())
+                            }.onFailure { err ->
                                 Toast.makeText(
                                     this,
-                                    "설치 확인 화면 실행 실패: ${it.message}",
+                                    "직장 공간 생성 화면을 열 수 없습니다: ${err.message}",
                                     Toast.LENGTH_LONG
                                 ).show()
                             }
-                    },
-                    onShowToast = { msg ->
-                        Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
-                    }
-                )
+                        },
+                        onOpenWorkProfileSettings = {
+                            runCatching { startActivity(viewModel.buildWorkProfileSettingsIntent()) }
+                                .onFailure {
+                                    Toast.makeText(this, "설정 화면을 열 수 없습니다.", Toast.LENGTH_SHORT).show()
+                                }
+                        },
+                        onStartConfirmInstall = { confirmIntent ->
+                            runCatching { startActivity(confirmIntent) }
+                                .onFailure {
+                                    Toast.makeText(
+                                        this,
+                                        "설치 확인 화면 실행 실패: ${it.message}",
+                                        Toast.LENGTH_LONG
+                                    ).show()
+                                }
+                        },
+                        onShowToast = { msg ->
+                            Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
+                        }
+                    )
+                }
             }
         }
+    }
+
+    private fun handleToggleBiometricLock(desiredEnabled: Boolean) {
+        if (!BiometricAuthHelper.canAuthenticate(this)) {
+            if (!desiredEnabled) {
+                viewModel.setBiometricLockEnabled(false)
+            } else {
+                Toast.makeText(
+                    this,
+                    "기기에 지문 또는 화면 잠금이 등록되어 있어야 켤 수 있습니다.",
+                    Toast.LENGTH_LONG
+                ).show()
+            }
+            return
+        }
+        BiometricAuthHelper.authenticate(
+            activity = this,
+            title = if (desiredEnabled) "지문 잠금 켜기" else "지문 잠금 끄기",
+            subtitle = "설정을 변경하려면 본인 확인이 필요해요.",
+            onSuccess = {
+                viewModel.setBiometricLockEnabled(desiredEnabled)
+            },
+            onError = { err ->
+                Toast.makeText(this, "인증이 취소되었습니다: $err", Toast.LENGTH_SHORT).show()
+            }
+        )
     }
 
     override fun onResume() {
@@ -186,6 +261,7 @@ private fun MultiCloneRoot(
     onUninstallPackage: (String) -> Unit,
     onOpenWebProfile: (WebProfile) -> Unit,
     onOpenInstallPermissionSettings: () -> Unit,
+    onToggleBiometricLock: (Boolean) -> Unit,
     onProvisionWorkProfile: () -> Unit,
     onOpenWorkProfileSettings: () -> Unit,
     onStartConfirmInstall: (Intent) -> Unit,
@@ -210,6 +286,7 @@ private fun MultiCloneRoot(
     val settingsState by viewModel.settingsState.collectAsStateWithLifecycle()
     val updateState by viewModel.updateState.collectAsStateWithLifecycle()
     val workProfileState by viewModel.workProfileState.collectAsStateWithLifecycle()
+    val privacyPreferences by viewModel.privacyPreferences.collectAsStateWithLifecycle()
 
     LaunchedEffect(Unit) {
         viewModel.toastMessages.collect { onShowToast(it) }
@@ -308,6 +385,7 @@ private fun MultiCloneRoot(
                     modifier = Modifier.padding(bottom = innerPadding.calculateBottomPadding()),
                     settingsState = settingsState,
                     updateState = updateState,
+                    privacyPreferences = privacyPreferences,
                     onOpenInstallPermissionSettings = onOpenInstallPermissionSettings,
                     onCheckForUpdates = { viewModel.checkForUpdates(silentIfUpToDateOrError = false) },
                     onOpenUpdateDialog = viewModel::openUpdateDialog,
@@ -315,6 +393,8 @@ private fun MultiCloneRoot(
                     onSaveGitHubToken = viewModel::saveGitHubToken,
                     onClearGitHubToken = viewModel::clearGitHubToken,
                     onToggleAutoCheck = viewModel::setAutoCheckOnStartup,
+                    onToggleSecureWindow = viewModel::setSecureWindowEnabled,
+                    onToggleBiometricLock = onToggleBiometricLock,
                     onRegenerateSigningKey = viewModel::regenerateSigningKey,
                     onClearWorkCache = viewModel::clearWorkCache,
                     onRefresh = viewModel::refreshSettings

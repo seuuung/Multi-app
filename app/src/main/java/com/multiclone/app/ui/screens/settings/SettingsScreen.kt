@@ -44,6 +44,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.multiclone.app.domain.model.UpdateStatus
 import com.multiclone.app.domain.model.UpdateUiState
+import com.multiclone.app.engine.security.PrivacyPreferences
 import com.multiclone.app.ui.components.AppleChevron
 import com.multiclone.app.ui.components.AppleGroupedSurface
 import com.multiclone.app.ui.components.AppleLargeHeader
@@ -62,6 +63,7 @@ fun SettingsScreen(
     modifier: Modifier = Modifier,
     settingsState: SettingsState,
     updateState: UpdateUiState,
+    privacyPreferences: PrivacyPreferences,
     onOpenInstallPermissionSettings: () -> Unit,
     onCheckForUpdates: () -> Unit,
     onOpenUpdateDialog: () -> Unit,
@@ -69,6 +71,8 @@ fun SettingsScreen(
     onSaveGitHubToken: (String) -> Unit,
     onClearGitHubToken: () -> Unit,
     onToggleAutoCheck: (Boolean) -> Unit,
+    onToggleSecureWindow: (Boolean) -> Unit,
+    onToggleBiometricLock: (Boolean) -> Unit,
     onRegenerateSigningKey: () -> Unit,
     onClearWorkCache: () -> Unit,
     onRefresh: () -> Unit
@@ -311,11 +315,11 @@ fun SettingsScreen(
             }
         }
 
-        // 섹션 3: 서명 키 및 캐시
+        // 섹션 3: 프라이버시 · 보안 및 저장 공간
         item {
             Column(modifier = Modifier.padding(horizontal = 20.dp)) {
                 Text(
-                    text = "보안 및 저장 공간",
+                    text = "보안 및 프라이버시",
                     style = MaterialTheme.typography.titleLarge,
                     color = AppTheme.colors.textPrimary,
                     modifier = Modifier.padding(horizontal = 4.dp)
@@ -323,6 +327,20 @@ fun SettingsScreen(
                 Spacer(modifier = Modifier.height(10.dp))
 
                 AppleGroupedSurface {
+                    SettingsSwitchRow(
+                        title = "창 보호 (화면 가리기)",
+                        subtitle = "최근 앱 미리보기 가림 및 스크린샷·화면 녹화 차단",
+                        checked = privacyPreferences.secureWindowEnabled,
+                        onCheckedChange = onToggleSecureWindow
+                    )
+                    TossHairlineDivider(startIndent = 20.dp)
+                    SettingsSwitchRow(
+                        title = "지문 · 생체인증 앱 잠금",
+                        subtitle = "앱 및 홈 바로가기 웹 창 열기 시 본인 확인 필요",
+                        checked = privacyPreferences.biometricLockEnabled,
+                        onCheckedChange = onToggleBiometricLock
+                    )
+                    TossHairlineDivider(startIndent = 20.dp)
                     SettingsListRow(
                         title = "로컬 APK 복제 서명 키",
                         subtitle = "SHA-256 지문 확인 및 재생성",
@@ -484,6 +502,45 @@ fun SettingsScreen(
                 Spacer(modifier = Modifier.height(6.dp))
             }
         }
+    }
+}
+
+@Composable
+private fun SettingsSwitchRow(
+    title: String,
+    subtitle: String,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable { onCheckedChange(!checked) }
+            .padding(horizontal = 20.dp, vertical = 14.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.titleMedium,
+                color = AppTheme.colors.textPrimary
+            )
+            Spacer(modifier = Modifier.height(2.dp))
+            Text(
+                text = subtitle,
+                style = MaterialTheme.typography.bodyMedium,
+                color = AppTheme.colors.textSecondary
+            )
+        }
+        Spacer(modifier = Modifier.width(10.dp))
+        Switch(
+            checked = checked,
+            onCheckedChange = onCheckedChange,
+            colors = SwitchDefaults.colors(
+                checkedThumbColor = Color.White,
+                checkedTrackColor = AppTheme.colors.accent
+            )
+        )
     }
 }
 
