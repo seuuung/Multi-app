@@ -8,56 +8,75 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
+import androidx.compose.animation.Crossfade
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Apps
-import androidx.compose.material.icons.filled.Home
-import androidx.compose.material.icons.filled.Language
-import androidx.compose.material.icons.filled.Settings
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
+import androidx.compose.material.icons.rounded.Apps
+import androidx.compose.material.icons.rounded.Home
+import androidx.compose.material.icons.rounded.Language
+import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.NavigationBar
-import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.multiclone.app.domain.model.UpdateStatus
 import com.multiclone.app.domain.model.UpdateUiState
 import com.multiclone.app.domain.model.WebProfile
+import com.multiclone.app.ui.components.AppleSheetHandle
+import com.multiclone.app.ui.components.TossHairlineDivider
+import com.multiclone.app.ui.components.TossPrimaryButton
+import com.multiclone.app.ui.components.TossSecondaryButton
 import com.multiclone.app.ui.screens.appclone.AppCloneScreen
 import com.multiclone.app.ui.screens.home.HomeScreen
 import com.multiclone.app.ui.screens.settings.SettingsScreen
 import com.multiclone.app.ui.screens.webcontainer.WebContainerScreen
 import com.multiclone.app.ui.screens.webcontainer.WebProfileActivity
+import com.multiclone.app.ui.theme.AppTheme
 import com.multiclone.app.ui.theme.MultiCloneTheme
 import com.multiclone.app.ui.viewmodel.MultiCloneViewModel
 
 enum class MainTab(val label: String, val icon: ImageVector) {
-    HOME("홈", Icons.Default.Home),
-    APP_CLONE("앱 복제", Icons.Default.Apps),
-    WEB_CONTAINER("웹 컨테이너", Icons.Default.Language),
-    SETTINGS("설정", Icons.Default.Settings)
+    HOME("홈", Icons.Rounded.Home),
+    APP_CLONE("앱 복제", Icons.Rounded.Apps),
+    WEB_CONTAINER("웹", Icons.Rounded.Language),
+    SETTINGS("설정", Icons.Rounded.Settings)
 }
 
 class MainActivity : ComponentActivity() {
@@ -160,84 +179,85 @@ private fun MultiCloneRoot(
     }
 
     Scaffold(
+        containerColor = AppTheme.colors.background,
         bottomBar = {
-            NavigationBar {
-                MainTab.entries.forEach { tab ->
-                    NavigationBarItem(
-                        selected = selectedTab == tab,
-                        onClick = { selectedTab = tab },
-                        icon = { Icon(tab.icon, contentDescription = tab.label) },
-                        label = { Text(tab.label) }
-                    )
-                }
-            }
+            AppleTossBottomBar(
+                selectedTab = selectedTab,
+                onSelectTab = { selectedTab = it }
+            )
         }
     ) { innerPadding ->
-        when (selectedTab) {
-            MainTab.HOME -> HomeScreen(
-                modifier = Modifier.padding(innerPadding),
-                clonedApps = clonedApps,
-                webProfiles = webProfiles,
-                isMultiProfileSupported = settingsState.isMultiProfileSupported,
-                isCloneInstalled = viewModel::isCloneInstalled,
-                onLaunchClonedApp = onLaunchInstalledPackage,
-                onUninstallClonedApp = onUninstallPackage,
-                onRemoveClonedRecord = viewModel::deleteClonedRecord,
-                onOpenWebProfile = onOpenWebProfile,
-                onPinWebShortcut = viewModel::requestPinWebShortcut,
-                onDeleteWebProfile = viewModel::deleteWebProfile,
-                onNavigateToAppClone = { selectedTab = MainTab.APP_CLONE },
-                onNavigateToWebContainer = { selectedTab = MainTab.WEB_CONTAINER }
-            )
+        Crossfade(
+            targetState = selectedTab,
+            animationSpec = tween(170),
+            label = "tabCrossfade"
+        ) { tab ->
+            when (tab) {
+                MainTab.HOME -> HomeScreen(
+                    modifier = Modifier.padding(bottom = innerPadding.calculateBottomPadding()),
+                    clonedApps = clonedApps,
+                    webProfiles = webProfiles,
+                    isMultiProfileSupported = settingsState.isMultiProfileSupported,
+                    isCloneInstalled = viewModel::isCloneInstalled,
+                    onLaunchClonedApp = onLaunchInstalledPackage,
+                    onUninstallClonedApp = onUninstallPackage,
+                    onRemoveClonedRecord = viewModel::deleteClonedRecord,
+                    onOpenWebProfile = onOpenWebProfile,
+                    onPinWebShortcut = viewModel::requestPinWebShortcut,
+                    onDeleteWebProfile = viewModel::deleteWebProfile,
+                    onNavigateToAppClone = { selectedTab = MainTab.APP_CLONE },
+                    onNavigateToWebContainer = { selectedTab = MainTab.WEB_CONTAINER }
+                )
 
-            MainTab.APP_CLONE -> AppCloneScreen(
-                modifier = Modifier.padding(innerPadding),
-                apps = installedApps,
-                isLoading = isLoadingApps,
-                includeSystemApps = includeSystemApps,
-                canInstallPackages = settingsState.canInstallPackages,
-                draft = selectedDraft,
-                cloneProgress = cloneProgress,
-                onRefresh = { viewModel.loadInstalledApps(includeSystemApps) },
-                onToggleSystemApps = { viewModel.loadInstalledApps(it) },
-                onSelectApp = viewModel::selectAppForClone,
-                onUpdateTargetName = viewModel::updateDraftAppName,
-                onUpdateTargetPackage = viewModel::updateDraftPackageName,
-                onStartClone = viewModel::startClone,
-                onDismissDraft = viewModel::dismissCloneDraft,
-                onOpenInstallPermissionSettings = onOpenInstallPermissionSettings
-            )
+                MainTab.APP_CLONE -> AppCloneScreen(
+                    modifier = Modifier.padding(bottom = innerPadding.calculateBottomPadding()),
+                    apps = installedApps,
+                    isLoading = isLoadingApps,
+                    includeSystemApps = includeSystemApps,
+                    canInstallPackages = settingsState.canInstallPackages,
+                    draft = selectedDraft,
+                    cloneProgress = cloneProgress,
+                    onRefresh = { viewModel.loadInstalledApps(includeSystemApps) },
+                    onToggleSystemApps = { viewModel.loadInstalledApps(it) },
+                    onSelectApp = viewModel::selectAppForClone,
+                    onUpdateTargetName = viewModel::updateDraftAppName,
+                    onUpdateTargetPackage = viewModel::updateDraftPackageName,
+                    onStartClone = viewModel::startClone,
+                    onDismissDraft = viewModel::dismissCloneDraft,
+                    onOpenInstallPermissionSettings = onOpenInstallPermissionSettings
+                )
 
-            MainTab.WEB_CONTAINER -> WebContainerScreen(
-                modifier = Modifier.padding(innerPadding),
-                profiles = webProfiles,
-                isMultiProfileSupported = settingsState.isMultiProfileSupported,
-                onCreateProfile = viewModel::createWebProfile,
-                onOpenProfile = onOpenWebProfile,
-                onPinShortcut = viewModel::requestPinWebShortcut,
-                onDeleteProfile = viewModel::deleteWebProfile
-            )
+                MainTab.WEB_CONTAINER -> WebContainerScreen(
+                    modifier = Modifier.padding(bottom = innerPadding.calculateBottomPadding()),
+                    profiles = webProfiles,
+                    isMultiProfileSupported = settingsState.isMultiProfileSupported,
+                    onCreateProfile = viewModel::createWebProfile,
+                    onOpenProfile = onOpenWebProfile,
+                    onPinShortcut = viewModel::requestPinWebShortcut,
+                    onDeleteProfile = viewModel::deleteWebProfile
+                )
 
-            MainTab.SETTINGS -> SettingsScreen(
-                modifier = Modifier.padding(innerPadding),
-                settingsState = settingsState,
-                updateState = updateState,
-                onOpenInstallPermissionSettings = onOpenInstallPermissionSettings,
-                onCheckForUpdates = { viewModel.checkForUpdates(silentIfUpToDateOrError = false) },
-                onOpenUpdateDialog = viewModel::openUpdateDialog,
-                onSaveRepoSlug = viewModel::saveUpdateRepoSlug,
-                onSaveGitHubToken = viewModel::saveGitHubToken,
-                onClearGitHubToken = viewModel::clearGitHubToken,
-                onToggleAutoCheck = viewModel::setAutoCheckOnStartup,
-                onRegenerateSigningKey = viewModel::regenerateSigningKey,
-                onClearWorkCache = viewModel::clearWorkCache,
-                onRefresh = viewModel::refreshSettings
-            )
+                MainTab.SETTINGS -> SettingsScreen(
+                    modifier = Modifier.padding(bottom = innerPadding.calculateBottomPadding()),
+                    settingsState = settingsState,
+                    updateState = updateState,
+                    onOpenInstallPermissionSettings = onOpenInstallPermissionSettings,
+                    onCheckForUpdates = { viewModel.checkForUpdates(silentIfUpToDateOrError = false) },
+                    onOpenUpdateDialog = viewModel::openUpdateDialog,
+                    onSaveRepoSlug = viewModel::saveUpdateRepoSlug,
+                    onSaveGitHubToken = viewModel::saveGitHubToken,
+                    onClearGitHubToken = viewModel::clearGitHubToken,
+                    onToggleAutoCheck = viewModel::setAutoCheckOnStartup,
+                    onRegenerateSigningKey = viewModel::regenerateSigningKey,
+                    onClearWorkCache = viewModel::clearWorkCache,
+                    onRefresh = viewModel::refreshSettings
+                )
+            }
         }
     }
 
     if (updateState.showUpdateDialog && updateState.latestRelease != null) {
-        AppUpdateDialog(
+        AppUpdateBottomSheet(
             updateState = updateState,
             canInstallPackages = settingsState.canInstallPackages,
             onDownloadAndInstall = viewModel::downloadAndInstallUpdate,
@@ -247,8 +267,70 @@ private fun MultiCloneRoot(
     }
 }
 
+/**
+ * Apple iOS & Toss 스타일의 슬림하고 정제된 하단 탭바 (상단 헤어라인 + 간결한 아이콘·텍스트)
+ */
 @Composable
-private fun AppUpdateDialog(
+private fun AppleTossBottomBar(
+    selectedTab: MainTab,
+    onSelectTab: (MainTab) -> Unit
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(AppTheme.colors.tabBarBackground)
+            .navigationBarsPadding()
+    ) {
+        TossHairlineDivider()
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(60.dp)
+                .padding(horizontal = 8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            MainTab.entries.forEach { tab ->
+                val selected = tab == selectedTab
+                val contentColor by animateColorAsState(
+                    targetValue = if (selected) AppTheme.colors.accent else AppTheme.colors.textTertiary,
+                    animationSpec = tween(160),
+                    label = "tabColor"
+                )
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null
+                        ) { onSelectTab(tab) }
+                        .padding(vertical = 6.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.Center
+                ) {
+                    Icon(
+                        imageVector = tab.icon,
+                        contentDescription = tab.label,
+                        tint = contentColor,
+                        modifier = Modifier.size(24.dp)
+                    )
+                    Spacer(modifier = Modifier.height(3.dp))
+                    Text(
+                        text = tab.label,
+                        fontSize = 11.sp,
+                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                        letterSpacing = (-0.1).sp,
+                        color = contentColor,
+                        maxLines = 1
+                    )
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun AppUpdateBottomSheet(
     updateState: UpdateUiState,
     canInstallPackages: Boolean,
     onDownloadAndInstall: () -> Unit,
@@ -260,96 +342,125 @@ private fun AppUpdateDialog(
     val isInstalling = updateState.status == UpdateStatus.INSTALLING
     val apkAsset = release.apkAsset
 
-    AlertDialog(
+    ModalBottomSheet(
         onDismissRequest = { if (!isDownloading) onDismiss() },
-        title = {
+        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        containerColor = AppTheme.colors.surface,
+        shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
+        dragHandle = { AppleSheetHandle() }
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 22.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp)
+        ) {
             Text(
-                text = "새 버전 업데이트 (${release.tagName})",
-                fontWeight = FontWeight.Bold
+                text = "새로운 버전이 있어요",
+                style = MaterialTheme.typography.headlineMedium,
+                color = AppTheme.colors.textPrimary
             )
-        },
-        text = {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
+            Text(
+                text = "현재 v${updateState.currentVersionName} → 최신 v${release.versionName}",
+                style = MaterialTheme.typography.titleMedium,
+                color = AppTheme.colors.accent
+            )
+
+            if (apkAsset != null) {
+                val sizeMb = apkAsset.sizeBytes / (1024.0 * 1024.0)
                 Text(
-                    text = "현재 v${updateState.currentVersionName} → 최신 v${release.versionName}",
-                    style = MaterialTheme.typography.titleSmall,
-                    color = MaterialTheme.colorScheme.primary
+                    text = "${apkAsset.name} · %.1f MB".format(sizeMb),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = AppTheme.colors.textSecondary
                 )
+            } else {
+                Text(
+                    text = "이 릴리스에 첨부된 APK 파일이 없어요.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = AppTheme.colors.danger
+                )
+            }
 
-                if (apkAsset != null) {
-                    val sizeMb = apkAsset.sizeBytes / (1024.0 * 1024.0)
-                    Text(
-                        text = "APK 파일: ${apkAsset.name} (%.1f MB)".format(sizeMb),
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                } else {
-                    Text(
-                        text = "이 릴리스에 첨부된 APK 파일이 없습니다.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.error
-                    )
-                }
-
-                if (release.body.isNotBlank()) {
-                    Spacer(modifier = Modifier.height(2.dp))
+            if (release.body.isNotBlank()) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(AppTheme.colors.inputBackground)
+                        .padding(14.dp)
+                ) {
                     Text(
                         text = release.body,
-                        style = MaterialTheme.typography.bodySmall
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = AppTheme.colors.textPrimary
                     )
                 }
+            }
 
-                if (isDownloading) {
-                    Spacer(modifier = Modifier.height(4.dp))
-                    Text(updateState.statusMessage, style = MaterialTheme.typography.labelMedium)
-                    LinearProgressIndicator(
-                        progress = { updateState.downloadProgress },
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                }
-
-                if (isInstalling) {
+            if (isDownloading) {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text(
                         text = updateState.statusMessage,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.secondary
+                        style = MaterialTheme.typography.labelMedium,
+                        color = AppTheme.colors.accent
+                    )
+                    LinearProgressIndicator(
+                        progress = { updateState.downloadProgress },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(6.dp)
+                            .clip(RoundedCornerShape(3.dp)),
+                        color = AppTheme.colors.accent,
+                        trackColor = AppTheme.colors.inputBackground,
+                        strokeCap = StrokeCap.Round
                     )
                 }
+            }
 
-                if (!updateState.errorMessage.isNullOrBlank()) {
-                    Text(
-                        text = updateState.errorMessage,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.error
-                    )
-                }
+            if (isInstalling) {
+                Text(
+                    text = updateState.statusMessage,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = AppTheme.colors.success
+                )
             }
-        },
-        confirmButton = {
+
+            if (!updateState.errorMessage.isNullOrBlank()) {
+                Text(
+                    text = updateState.errorMessage,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = AppTheme.colors.danger,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(AppTheme.colors.dangerTint)
+                        .padding(12.dp)
+                )
+            }
+
             if (!canInstallPackages) {
-                Button(onClick = onOpenInstallPermissionSettings) {
-                    Text("설치 권한 허용")
-                }
+                TossPrimaryButton(
+                    text = "설치 권한 허용하러 가기",
+                    onClick = onOpenInstallPermissionSettings
+                )
             } else {
-                Button(
-                    onClick = onDownloadAndInstall,
-                    enabled = !isDownloading && !isInstalling && apkAsset != null
-                ) {
-                    Text(if (isDownloading) "다운로드 중..." else "지금 업데이트")
-                }
+                TossPrimaryButton(
+                    text = if (isDownloading) "다운로드 중..." else "지금 업데이트",
+                    enabled = !isDownloading && !isInstalling && apkAsset != null,
+                    onClick = onDownloadAndInstall
+                )
             }
-        },
-        dismissButton = {
+
             if (!isDownloading) {
-                TextButton(onClick = onDismiss) {
-                    Text("나중에")
-                }
+                TossSecondaryButton(
+                    text = "나중에 하기",
+                    onClick = onDismiss,
+                    modifier = Modifier.fillMaxWidth()
+                )
             }
+            Spacer(modifier = Modifier.height(6.dp))
         }
-    )
+    }
 }

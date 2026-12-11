@@ -20,31 +20,35 @@ import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.automirrored.filled.ArrowForward
-import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.Computer
-import androidx.compose.material.icons.filled.PhoneAndroid
-import androidx.compose.material.icons.filled.PushPin
-import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.ArrowForward
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Computer
+import androidx.compose.material.icons.rounded.PhoneAndroid
+import androidx.compose.material.icons.rounded.PushPin
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -54,18 +58,20 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import com.multiclone.app.domain.model.WebProfile
 import com.multiclone.app.engine.web.WebProfileManager
 import com.multiclone.app.engine.web.WebShortcutManager
+import com.multiclone.app.ui.components.TossHairlineDivider
+import com.multiclone.app.ui.theme.AppTheme
 import com.multiclone.app.ui.theme.MultiCloneTheme
 
 /**
- * 각 웹 프로필을 독립된 최근 앱 창(Task)과 격리된 WebView Profile로 실행합니다.
+ * 각 웹 프로필을 Apple Safari 스타일의 깔끔한 독립 창과 격리된 WebView Profile로 실행합니다.
  */
 class WebProfileActivity : ComponentActivity() {
 
@@ -87,13 +93,14 @@ class WebProfileActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        enableEdgeToEdge()
         shortcutManager = WebShortcutManager(this)
 
         val profileKey = intent.getStringExtra(EXTRA_PROFILE_KEY)
         val displayName = intent.getStringExtra(EXTRA_DISPLAY_NAME) ?: "웹 프로필"
         val startUrl = intent.getStringExtra(EXTRA_START_URL) ?: "https://www.google.com/"
         val desktopModeInitial = intent.getBooleanExtra(EXTRA_DESKTOP_MODE, false)
-        val accentColorHex = intent.getLongExtra(EXTRA_ACCENT_COLOR, 0xFF1A56DB)
+        val accentColorHex = intent.getLongExtra(EXTRA_ACCENT_COLOR, 0xFF3182F6)
 
         if (profileKey.isNullOrBlank()) {
             Toast.makeText(this, "유효하지 않은 웹 프로필 요청입니다.", Toast.LENGTH_SHORT).show()
@@ -113,7 +120,7 @@ class WebProfileActivity : ComponentActivity() {
 
         setContent {
             MultiCloneTheme {
-                WebContainerScreen(
+                WebProfileWindowContent(
                     profile = currentProfile,
                     isMultiProfileSupported = profileManager.isMultiProfileSupported(),
                     onPinShortcut = {
@@ -147,7 +154,7 @@ class WebProfileActivity : ComponentActivity() {
 
     @SuppressLint("SetJavaScriptEnabled")
     @Composable
-    private fun WebContainerScreen(
+    private fun WebProfileWindowContent(
         profile: WebProfile,
         isMultiProfileSupported: Boolean,
         onPinShortcut: () -> Unit,
@@ -155,7 +162,6 @@ class WebProfileActivity : ComponentActivity() {
     ) {
         var webViewRef by remember { mutableStateOf<WebView?>(null) }
         var currentUrl by remember { mutableStateOf(profile.url) }
-        var pageTitle by remember { mutableStateOf(profile.displayName) }
         var loadProgress by remember { mutableFloatStateOf(0f) }
         var isLoading by remember { mutableStateOf(true) }
         var canGoBack by remember { mutableStateOf(false) }
@@ -166,137 +172,171 @@ class WebProfileActivity : ComponentActivity() {
             webViewRef?.goBack()
         }
 
-        Column(modifier = Modifier.fillMaxSize()) {
-            Surface(
-                color = Color(profile.accentColorHex),
-                contentColor = Color.White,
-                shadowElevation = 2.dp
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(AppTheme.colors.surface)
+                .navigationBarsPadding()
+        ) {
+            // Safari 스타일 미니멀 상단 바
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(AppTheme.colors.surface)
+                    .statusBarsPadding()
             ) {
-                Column(
+                Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .statusBarsPadding()
+                        .height(54.dp)
+                        .padding(horizontal = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
+                    IconButton(
+                        onClick = { webViewRef?.goBack() },
+                        enabled = canGoBack,
+                        modifier = Modifier.size(36.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
+                            contentDescription = "뒤로",
+                            tint = if (canGoBack) AppTheme.colors.textPrimary else AppTheme.colors.textTertiary.copy(alpha = 0.4f),
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
+                    IconButton(
+                        onClick = { webViewRef?.goForward() },
+                        enabled = canGoForward,
+                        modifier = Modifier.size(36.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Rounded.ArrowForward,
+                            contentDescription = "앞으로",
+                            tint = if (canGoForward) AppTheme.colors.textPrimary else AppTheme.colors.textTertiary.copy(alpha = 0.4f),
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
+
+                    // 중앙 프로필/도메인 주소 캡슐
                     Row(
                         modifier = Modifier
-                            .fillMaxWidth()
-                            .height(52.dp)
-                            .padding(horizontal = 4.dp),
+                            .weight(1f)
+                            .height(36.dp)
+                            .padding(horizontal = 4.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(AppTheme.colors.inputBackground)
+                            .padding(horizontal = 10.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        IconButton(
-                            onClick = { webViewRef?.goBack() },
-                            enabled = canGoBack
-                        ) {
-                            Icon(
-                                imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                                contentDescription = "뒤로",
-                                modifier = Modifier.size(20.dp)
-                            )
-                        }
-                        IconButton(
-                            onClick = { webViewRef?.goForward() },
-                            enabled = canGoForward
-                        ) {
-                            Icon(
-                                imageVector = Icons.AutoMirrored.Filled.ArrowForward,
-                                contentDescription = "앞으로",
-                                modifier = Modifier.size(20.dp)
-                            )
-                        }
-
-                        Column(
+                        Box(
                             modifier = Modifier
-                                .weight(1f)
-                                .padding(horizontal = 4.dp)
-                        ) {
+                                .size(8.dp)
+                                .clip(CircleShape)
+                                .background(Color(profile.accentColorHex))
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Column(modifier = Modifier.weight(1f)) {
                             Text(
                                 text = profile.displayName,
-                                style = MaterialTheme.typography.titleSmall,
-                                fontWeight = FontWeight.SemiBold,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                            Text(
-                                text = currentUrl.removePrefix("https://").removePrefix("http://"),
-                                style = MaterialTheme.typography.labelSmall,
-                                color = Color.White.copy(alpha = 0.85f),
+                                style = MaterialTheme.typography.labelMedium,
+                                color = AppTheme.colors.textPrimary,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
                         }
+                        Text(
+                            text = Uri.parse(currentUrl).host.orEmpty().removePrefix("www."),
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = AppTheme.colors.textTertiary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
 
-                        IconButton(
-                            onClick = {
-                                desktopMode = !desktopMode
-                                webViewRef?.let { wv ->
-                                    applyUserAgent(wv, desktopMode)
-                                    wv.reload()
-                                }
+                    IconButton(
+                        onClick = {
+                            desktopMode = !desktopMode
+                            webViewRef?.let { wv ->
+                                applyUserAgent(wv, desktopMode)
+                                wv.reload()
                             }
-                        ) {
-                            Icon(
-                                imageVector = if (desktopMode) Icons.Default.Computer else Icons.Default.PhoneAndroid,
-                                contentDescription = if (desktopMode) "데스크톱 모드" else "모바일 모드",
-                                modifier = Modifier.size(20.dp)
-                            )
-                        }
-
-                        IconButton(onClick = { webViewRef?.reload() }) {
-                            Icon(
-                                imageVector = Icons.Default.Refresh,
-                                contentDescription = "새로고침",
-                                modifier = Modifier.size(20.dp)
-                            )
-                        }
-
-                        IconButton(onClick = onPinShortcut) {
-                            Icon(
-                                imageVector = Icons.Default.PushPin,
-                                contentDescription = "홈 화면 고정",
-                                modifier = Modifier.size(20.dp)
-                            )
-                        }
-
-                        IconButton(onClick = onClose) {
-                            Icon(
-                                imageVector = Icons.Default.Close,
-                                contentDescription = "닫기",
-                                modifier = Modifier.size(20.dp)
-                            )
-                        }
+                        },
+                        modifier = Modifier.size(36.dp)
+                    ) {
+                        Icon(
+                            imageVector = if (desktopMode) Icons.Rounded.Computer else Icons.Rounded.PhoneAndroid,
+                            contentDescription = if (desktopMode) "데스크톱 모드" else "모바일 모드",
+                            tint = if (desktopMode) AppTheme.colors.accent else AppTheme.colors.textSecondary,
+                            modifier = Modifier.size(20.dp)
+                        )
                     }
 
-                    if (!isMultiProfileSupported) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .background(Color(0xFFB45309))
-                                .padding(horizontal = 12.dp, vertical = 6.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Text(
-                                text = "기기의 Android System WebView가 MULTI_PROFILE을 지원하지 않아 세션이 공유될 수 있습니다. WebView 업데이트가 필요합니다.",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = Color.White
-                            )
-                        }
+                    IconButton(
+                        onClick = { webViewRef?.reload() },
+                        modifier = Modifier.size(36.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Refresh,
+                            contentDescription = "새로고침",
+                            tint = AppTheme.colors.textSecondary,
+                            modifier = Modifier.size(20.dp)
+                        )
                     }
 
-                    if (isLoading && loadProgress < 1f) {
-                        LinearProgressIndicator(
-                            progress = { loadProgress },
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(3.dp),
-                            color = Color.White,
-                            trackColor = Color.White.copy(alpha = 0.25f)
+                    IconButton(
+                        onClick = onPinShortcut,
+                        modifier = Modifier.size(36.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.PushPin,
+                            contentDescription = "홈 화면 고정",
+                            tint = AppTheme.colors.textSecondary,
+                            modifier = Modifier.size(19.dp)
+                        )
+                    }
+
+                    IconButton(
+                        onClick = onClose,
+                        modifier = Modifier.size(36.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Close,
+                            contentDescription = "닫기",
+                            tint = AppTheme.colors.textSecondary,
+                            modifier = Modifier.size(20.dp)
                         )
                     }
                 }
-            }
 
-            Spacer(modifier = Modifier.width(0.dp))
+                if (!isMultiProfileSupported) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(AppTheme.colors.dangerTint)
+                            .padding(horizontal = 14.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "WebView가 MULTI_PROFILE을 지원하지 않아 세션이 공유될 수 있어요.",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = AppTheme.colors.danger
+                        )
+                    }
+                }
+
+                if (isLoading && loadProgress < 1f) {
+                    LinearProgressIndicator(
+                        progress = { loadProgress },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(2.5.dp),
+                        color = AppTheme.colors.accent,
+                        trackColor = Color.Transparent
+                    )
+                } else {
+                    TossHairlineDivider()
+                }
+            }
 
             AndroidView(
                 modifier = Modifier.fillMaxSize(),
@@ -307,7 +347,7 @@ class WebProfileActivity : ComponentActivity() {
                             ViewGroup.LayoutParams.MATCH_PARENT
                         )
 
-                        // 반드시 loadUrl() 호출 전에 독립 WebView Profile 연결
+                        // 최초 loadUrl 호출 전 반드시 독립 프로필 연결
                         val attachedProfile = profileManager.attachProfile(this, profile.profileKey)
                         if (attachedProfile == null) {
                             CookieManager.getInstance().setAcceptCookie(true)
@@ -335,11 +375,7 @@ class WebProfileActivity : ComponentActivity() {
                             ): Boolean {
                                 val targetUri = request?.url ?: return false
                                 val scheme = targetUri.scheme?.lowercase() ?: return false
-                                if (scheme == "http" || scheme == "https") {
-                                    return false
-                                }
-                                // 외부 스킴(intent:// 등)은 차단해 타 앱으로 세션 이탈 방지
-                                return true
+                                return !(scheme == "http" || scheme == "https")
                             }
 
                             override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
@@ -360,10 +396,6 @@ class WebProfileActivity : ComponentActivity() {
                         webChromeClient = object : WebChromeClient() {
                             override fun onProgressChanged(view: WebView?, newProgress: Int) {
                                 loadProgress = newProgress / 100f
-                            }
-
-                            override fun onReceivedTitle(view: WebView?, title: String?) {
-                                if (!title.isNullOrBlank()) pageTitle = title
                             }
 
                             override fun onShowFileChooser(

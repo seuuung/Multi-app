@@ -1,5 +1,6 @@
 package com.multiclone.app.ui.screens.appclone
 
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -10,37 +11,31 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.CheckCircle
-import androidx.compose.material.icons.filled.Error
-import androidx.compose.material.icons.filled.Refresh
-import androidx.compose.material.icons.filled.Search
-import androidx.compose.material.icons.filled.Warning
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.AssistChip
-import androidx.compose.material3.Button
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
+import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.ErrorOutline
+import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
-import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -48,7 +43,8 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -57,6 +53,17 @@ import com.multiclone.app.domain.model.CloneStage
 import com.multiclone.app.domain.model.CompatibilityLevel
 import com.multiclone.app.domain.model.CompatibilityReport
 import com.multiclone.app.domain.model.InstalledAppInfo
+import com.multiclone.app.ui.components.AppleChevron
+import com.multiclone.app.ui.components.AppleLargeHeader
+import com.multiclone.app.ui.components.AppleSearchBar
+import com.multiclone.app.ui.components.AppleSegmentedControl
+import com.multiclone.app.ui.components.AppleSheetHandle
+import com.multiclone.app.ui.components.InstalledAppIcon
+import com.multiclone.app.ui.components.TossHairlineDivider
+import com.multiclone.app.ui.components.TossPrimaryButton
+import com.multiclone.app.ui.components.TossSecondaryButton
+import com.multiclone.app.ui.components.TossTextField
+import com.multiclone.app.ui.theme.AppTheme
 import com.multiclone.app.ui.viewmodel.SelectedCloneDraft
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -91,102 +98,120 @@ fun AppCloneScreen(
         }
     }
 
-    Column(modifier = modifier.fillMaxSize()) {
-        TopAppBar(
-            title = { Text("APK 앱 복제", fontWeight = FontWeight.Bold) },
-            actions = {
+    Column(
+        modifier = modifier
+            .fillMaxSize()
+            .background(AppTheme.colors.background)
+            .statusBarsPadding()
+    ) {
+        AppleLargeHeader(
+            title = "앱 복제",
+            subtitle = "설치된 앱 ${filteredApps.size}개",
+            trailing = {
                 IconButton(onClick = onRefresh) {
-                    Icon(Icons.Default.Refresh, contentDescription = "새로고침")
+                    Icon(
+                        imageVector = Icons.Rounded.Refresh,
+                        contentDescription = "새로고침",
+                        tint = AppTheme.colors.textSecondary
+                    )
                 }
             }
         )
 
         if (!canInstallPackages) {
-            Card(
+            Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 6.dp),
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.errorContainer)
+                    .padding(horizontal = 20.dp)
+                    .padding(bottom = 12.dp)
+                    .clip(RoundedCornerShape(18.dp))
+                    .background(AppTheme.colors.dangerTint)
+                    .clickable(onClick = onOpenInstallPermissionSettings)
+                    .padding(horizontal = 16.dp, vertical = 14.dp),
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(12.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = "'알 수 없는 앱 설치' 권한 필요",
-                            style = MaterialTheme.typography.titleSmall,
-                            fontWeight = FontWeight.SemiBold,
-                            color = MaterialTheme.colorScheme.onErrorContainer
-                        )
-                        Text(
-                            text = "복제된 APK를 기기에 설치하려면 MultiClone의 앱 설치 권한을 허용해야 합니다.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onErrorContainer
-                        )
-                    }
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Button(onClick = onOpenInstallPermissionSettings) {
-                        Text("허용")
-                    }
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "앱 설치 권한을 허용해 주세요",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = AppTheme.colors.danger
+                    )
+                    Spacer(modifier = Modifier.height(2.dp))
+                    Text(
+                        text = "복제한 APK를 기기에 설치하려면 권한이 필요해요.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = AppTheme.colors.textSecondary
+                    )
                 }
+                Spacer(modifier = Modifier.width(10.dp))
+                Text(
+                    text = "설정",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = AppTheme.colors.danger
+                )
             }
         }
 
-        OutlinedTextField(
-            value = searchQuery,
-            onValueChange = { searchQuery = it },
+        Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 8.dp),
-            placeholder = { Text("앱 이름 또는 패키지명 검색") },
-            leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
-            singleLine = true
-        )
-
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 4.dp),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
+                .padding(horizontal = 20.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            Text(
-                text = "설치된 앱 ${filteredApps.size}개",
-                style = MaterialTheme.typography.labelLarge,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
+            AppleSearchBar(
+                query = searchQuery,
+                onQueryChange = { searchQuery = it },
+                placeholder = "앱 이름이나 패키지명으로 검색"
             )
-            FilterChip(
-                selected = includeSystemApps,
-                onClick = { onToggleSystemApps(!includeSystemApps) },
-                label = { Text("시스템 앱 포함") }
+            AppleSegmentedControl(
+                options = listOf("사용자 앱", "시스템 앱 포함"),
+                selectedIndex = if (includeSystemApps) 1 else 0,
+                onSelected = { idx -> onToggleSystemApps(idx == 1) }
             )
         }
 
+        Spacer(modifier = Modifier.height(14.dp))
+
         if (isLoading) {
             Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                CircularProgressIndicator()
+                CircularProgressIndicator(
+                    color = AppTheme.colors.accent,
+                    strokeWidth = 3.dp
+                )
             }
         } else {
             LazyColumn(
                 modifier = Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(16.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
+                contentPadding = PaddingValues(start = 20.dp, end = 20.dp, bottom = 28.dp)
             ) {
-                items(filteredApps, key = { it.packageName }) { app ->
-                    InstalledAppRowCard(
-                        app = app,
-                        onClick = { onSelectApp(app) }
-                    )
+                itemsIndexed(filteredApps, key = { _, app -> app.packageName }) { index, app ->
+                    val shape = when {
+                        filteredApps.size == 1 -> RoundedCornerShape(24.dp)
+                        index == 0 -> RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp)
+                        index == filteredApps.lastIndex -> RoundedCornerShape(bottomStart = 24.dp, bottomEnd = 24.dp)
+                        else -> RoundedCornerShape(0.dp)
+                    }
+                    Surface(
+                        color = AppTheme.colors.surface,
+                        shape = shape
+                    ) {
+                        Column {
+                            InstalledAppListRow(
+                                app = app,
+                                onClick = { onSelectApp(app) }
+                            )
+                            if (index < filteredApps.lastIndex) {
+                                TossHairlineDivider(startIndent = 76.dp)
+                            }
+                        }
+                    }
                 }
             }
         }
     }
 
     if (draft != null) {
-        CloneConfigDialog(
+        CloneConfigBottomSheet(
             draft = draft,
             progress = cloneProgress,
             canInstallPackages = canInstallPackages,
@@ -200,57 +225,51 @@ fun AppCloneScreen(
 }
 
 @Composable
-private fun InstalledAppRowCard(
+private fun InstalledAppListRow(
     app: InstalledAppInfo,
     onClick: () -> Unit
 ) {
     val sizeMb = app.totalApkSizeBytes / (1024.0 * 1024.0)
-    Card(
+    val apkTypeLabel = if (app.isSplitApk) "Split ${app.splitApkPaths.size + 1}개" else "단일 APK"
+
+    Row(
         modifier = Modifier
             .fillMaxWidth()
             .clickable(onClick = onClick)
+            .padding(horizontal = 18.dp, vertical = 13.dp),
+        verticalAlignment = Alignment.CenterVertically
     ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(14.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = app.appName,
-                    style = MaterialTheme.typography.titleSmall,
-                    fontWeight = FontWeight.SemiBold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-                Text(
-                    text = app.packageName,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-                Spacer(modifier = Modifier.height(4.dp))
-                Text(
-                    text = "v${app.versionName} · %.1f MB · %s".format(
-                        sizeMb,
-                        if (app.isSplitApk) "Split APK (${app.splitApkPaths.size + 1}개)" else "단일 APK"
-                    ),
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
-            AssistChip(
-                onClick = onClick,
-                label = { Text("복제") }
+        InstalledAppIcon(
+            packageName = app.packageName,
+            fallbackLabel = app.appName,
+            size = 44.dp
+        )
+        Spacer(modifier = Modifier.width(14.dp))
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = app.appName,
+                style = MaterialTheme.typography.titleMedium,
+                color = AppTheme.colors.textPrimary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Spacer(modifier = Modifier.height(2.dp))
+            Text(
+                text = "v${app.versionName} · %.1f MB · %s".format(sizeMb, apkTypeLabel),
+                style = MaterialTheme.typography.bodyMedium,
+                color = AppTheme.colors.textSecondary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
             )
         }
+        Spacer(modifier = Modifier.width(8.dp))
+        AppleChevron()
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun CloneConfigDialog(
+private fun CloneConfigBottomSheet(
     draft: SelectedCloneDraft,
     progress: CloneProgress,
     canInstallPackages: Boolean,
@@ -268,178 +287,232 @@ private fun CloneConfigDialog(
         CloneStage.INSTALLING
     )
 
-    AlertDialog(
+    ModalBottomSheet(
         onDismissRequest = { if (!isRunning) onDismiss() },
-        title = {
-            Text(
-                text = "${draft.sourceApp.appName} 복제 설정",
-                fontWeight = FontWeight.Bold
-            )
-        },
-        text = {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
-                if (draft.isAnalyzing) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Text("호환성 사전 분석 중...", style = MaterialTheme.typography.bodySmall)
-                    }
-                } else {
-                    draft.compatibilityReport?.let { report ->
-                        CompatibilityReportCard(report = report)
-                    }
-                }
-
-                OutlinedTextField(
-                    value = draft.targetAppName,
-                    onValueChange = onUpdateTargetName,
-                    modifier = Modifier.fillMaxWidth(),
-                    enabled = !isRunning,
-                    label = { Text("복제 앱 표시 이름") },
-                    supportingText = {
-                        Text("기본값은 원본 앱 이름 그대로이며, 원하면 다른 이름으로 바꿀 수 있습니다.")
-                    },
-                    singleLine = true
+        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        containerColor = AppTheme.colors.surface,
+        shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
+        dragHandle = { AppleSheetHandle() }
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 22.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp)
+        ) {
+            // 대상 앱 헤더
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                InstalledAppIcon(
+                    packageName = draft.sourceApp.packageName,
+                    fallbackLabel = draft.sourceApp.appName,
+                    size = 50.dp
                 )
-
-                OutlinedTextField(
-                    value = draft.targetPackageName,
-                    onValueChange = onUpdateTargetPackage,
-                    modifier = Modifier.fillMaxWidth(),
-                    enabled = !isRunning,
-                    label = { Text("복제 패키지명 (고유 식별자)") },
-                    supportingText = {
-                        Text("Android 정책상 원본과 다른 패키지명이 필요합니다.")
-                    },
-                    singleLine = true
-                )
-
-                if (progress.stage != CloneStage.IDLE) {
-                    Card(
-                        modifier = Modifier.fillMaxWidth(),
-                        colors = CardDefaults.cardColors(
-                            containerColor = when (progress.stage) {
-                                CloneStage.FAILED -> MaterialTheme.colorScheme.errorContainer
-                                CloneStage.COMPLETED -> MaterialTheme.colorScheme.secondaryContainer
-                                else -> MaterialTheme.colorScheme.surfaceVariant
-                            }
-                        )
-                    ) {
-                        Column(modifier = Modifier.padding(12.dp)) {
-                            Text(
-                                text = progress.stage.label,
-                                style = MaterialTheme.typography.titleSmall,
-                                fontWeight = FontWeight.SemiBold
-                            )
-                            if (progress.message.isNotBlank()) {
-                                Spacer(modifier = Modifier.height(4.dp))
-                                Text(
-                                    text = progress.message,
-                                    style = MaterialTheme.typography.bodySmall
-                                )
-                            }
-                            if (isRunning) {
-                                Spacer(modifier = Modifier.height(8.dp))
-                                LinearProgressIndicator(
-                                    progress = { progress.progressFraction },
-                                    modifier = Modifier.fillMaxWidth()
-                                )
-                            }
-                            if (!progress.errorDetail.isNullOrBlank()) {
-                                Spacer(modifier = Modifier.height(6.dp))
-                                Text(
-                                    text = progress.errorDetail,
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.error
-                                )
-                            }
-                        }
-                    }
+                Spacer(modifier = Modifier.width(14.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = draft.sourceApp.appName,
+                        style = MaterialTheme.typography.titleLarge,
+                        color = AppTheme.colors.textPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = draft.sourceApp.packageName,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = AppTheme.colors.textSecondary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
                 }
             }
-        },
-        confirmButton = {
-            if (!canInstallPackages) {
-                Button(onClick = onOpenInstallPermissionSettings) {
-                    Text("설치 권한 허용")
-                }
-            } else if (progress.stage == CloneStage.COMPLETED) {
-                Button(onClick = onDismiss) {
-                    Text("확인")
+
+            // 사전 호환성 진단
+            if (draft.isAnalyzing) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(AppTheme.colors.inputBackground)
+                        .padding(14.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(18.dp),
+                        strokeWidth = 2.dp,
+                        color = AppTheme.colors.accent
+                    )
+                    Spacer(modifier = Modifier.width(10.dp))
+                    Text(
+                        text = "APK 구조와 호환성을 분석하고 있어요",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = AppTheme.colors.textSecondary
+                    )
                 }
             } else {
-                Button(
-                    onClick = onStartClone,
-                    enabled = !isRunning && !draft.isAnalyzing
+                draft.compatibilityReport?.let { report ->
+                    CompatibilitySummaryBlock(report = report)
+                }
+            }
+
+            // 입력 필드
+            TossTextField(
+                label = "복제 앱 이름",
+                value = draft.targetAppName,
+                onValueChange = onUpdateTargetName,
+                enabled = !isRunning,
+                helperText = "기본값은 원본 앱 이름 그대로이며 원하면 바꿀 수 있어요."
+            )
+
+            TossTextField(
+                label = "복제 패키지명",
+                value = draft.targetPackageName,
+                onValueChange = onUpdateTargetPackage,
+                enabled = !isRunning,
+                helperText = "원본과 충돌하지 않도록 고유한 패키지명으로 설치돼요."
+            )
+
+            // 진행률 표시
+            if (progress.stage != CloneStage.IDLE) {
+                val (bg, titleColor) = when (progress.stage) {
+                    CloneStage.FAILED -> AppTheme.colors.dangerTint to AppTheme.colors.danger
+                    CloneStage.COMPLETED -> AppTheme.colors.successTint to AppTheme.colors.success
+                    else -> AppTheme.colors.accentTint to AppTheme.colors.accent
+                }
+
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(bg)
+                        .padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    Text(if (isRunning) "처리 중..." else "복제 및 설치")
+                    Text(
+                        text = progress.stage.label,
+                        style = MaterialTheme.typography.titleMedium,
+                        color = titleColor
+                    )
+                    if (progress.message.isNotBlank()) {
+                        Text(
+                            text = progress.message,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = AppTheme.colors.textPrimary
+                        )
+                    }
+                    if (isRunning) {
+                        Spacer(modifier = Modifier.height(2.dp))
+                        LinearProgressIndicator(
+                            progress = { progress.progressFraction },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(6.dp)
+                                .clip(RoundedCornerShape(3.dp)),
+                            color = AppTheme.colors.accent,
+                            trackColor = AppTheme.colors.surface.copy(alpha = 0.6f),
+                            strokeCap = StrokeCap.Round
+                        )
+                    }
+                    if (!progress.errorDetail.isNullOrBlank()) {
+                        Text(
+                            text = progress.errorDetail,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = AppTheme.colors.danger
+                        )
+                    }
                 }
             }
-        },
-        dismissButton = {
-            if (!isRunning && progress.stage != CloneStage.COMPLETED) {
-                TextButton(onClick = onDismiss) {
-                    Text("닫기")
+
+            // 하단 액션 버튼
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (!canInstallPackages) {
+                    TossPrimaryButton(
+                        text = "앱 설치 권한 허용하러 가기",
+                        onClick = onOpenInstallPermissionSettings
+                    )
+                } else if (progress.stage == CloneStage.COMPLETED) {
+                    TossPrimaryButton(
+                        text = "완료",
+                        onClick = onDismiss
+                    )
+                } else {
+                    TossPrimaryButton(
+                        text = if (isRunning) "복제 처리 중..." else "복제하고 설치하기",
+                        enabled = !isRunning && !draft.isAnalyzing,
+                        onClick = onStartClone
+                    )
+                }
+
+                if (!isRunning && progress.stage != CloneStage.COMPLETED) {
+                    TossSecondaryButton(
+                        text = "닫기",
+                        onClick = onDismiss,
+                        modifier = Modifier.fillMaxWidth()
+                    )
                 }
             }
+
+            Spacer(modifier = Modifier.height(8.dp))
         }
-    )
+    }
 }
 
 @Composable
-private fun CompatibilityReportCard(report: CompatibilityReport) {
-    val (badgeColor, icon) = when (report.level) {
-        CompatibilityLevel.GOOD -> Color(0xFF0F766E) to Icons.Default.CheckCircle
-        CompatibilityLevel.CAUTION -> Color(0xFFB45309) to Icons.Default.Warning
-        CompatibilityLevel.LIMITED -> Color(0xFFDC2626) to Icons.Default.Error
+private fun CompatibilitySummaryBlock(report: CompatibilityReport) {
+    val (tintBg, fgColor, icon) = when (report.level) {
+        CompatibilityLevel.GOOD -> Triple(
+            AppTheme.colors.successTint,
+            AppTheme.colors.success,
+            Icons.Rounded.CheckCircle
+        )
+        CompatibilityLevel.CAUTION -> Triple(
+            AppTheme.colors.warningTint,
+            AppTheme.colors.warning,
+            Icons.Rounded.WarningAmber
+        )
+        CompatibilityLevel.LIMITED -> Triple(
+            AppTheme.colors.dangerTint,
+            AppTheme.colors.danger,
+            Icons.Rounded.ErrorOutline
+        )
     }
 
-    Card(
-        modifier = Modifier.fillMaxWidth(),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(18.dp))
+            .background(tintBg)
+            .padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
-        Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Icon(
-                    imageVector = icon,
-                    contentDescription = null,
-                    tint = badgeColor,
-                    modifier = Modifier.size(18.dp)
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = fgColor,
+                modifier = Modifier.size(20.dp)
+            )
+            Spacer(modifier = Modifier.width(8.dp))
+            Text(
+                text = "사전 진단 · ${report.level.label}",
+                style = MaterialTheme.typography.titleMedium,
+                color = fgColor
+            )
+        }
+        report.notes.forEach { note ->
+            Column {
+                Text(
+                    text = note.title,
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    color = AppTheme.colors.textPrimary
                 )
-                Spacer(modifier = Modifier.width(6.dp))
-                Surface(
-                    color = badgeColor.copy(alpha = 0.14f),
-                    shape = MaterialTheme.shapes.small
-                ) {
-                    Text(
-                        text = "호환성 사전 진단: ${report.level.label}",
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
-                        style = MaterialTheme.typography.labelMedium,
-                        fontWeight = FontWeight.SemiBold,
-                        color = badgeColor
-                    )
-                }
-            }
-
-            report.notes.forEach { note ->
-                Column(modifier = Modifier.padding(top = 2.dp)) {
-                    Text(
-                        text = "• ${note.title}",
-                        style = MaterialTheme.typography.labelMedium,
-                        fontWeight = FontWeight.SemiBold,
-                        color = if (note.isWarning) Color(0xFFB45309) else MaterialTheme.colorScheme.onSurface
-                    )
-                    Text(
-                        text = note.description,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
+                Text(
+                    text = note.description,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = AppTheme.colors.textSecondary
+                )
             }
         }
     }

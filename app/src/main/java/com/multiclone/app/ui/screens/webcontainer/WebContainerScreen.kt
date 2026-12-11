@@ -1,44 +1,39 @@
 package com.multiclone.app.ui.screens.webcontainer
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.Delete
-import androidx.compose.material.icons.automirrored.filled.OpenInNew
-import androidx.compose.material.icons.filled.PushPin
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.AssistChip
-import androidx.compose.material3.Button
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
+import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.MoreHoriz
+import androidx.compose.foundation.border
+import androidx.compose.material.icons.automirrored.rounded.OpenInNew
+import androidx.compose.material.icons.rounded.PushPin
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Scaffold
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
-import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
@@ -49,14 +44,27 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.multiclone.app.domain.model.WebProfile
 import com.multiclone.app.domain.model.WebServicePreset
 import com.multiclone.app.domain.model.WebServicePresets
+import com.multiclone.app.ui.components.AppleGroupedSurface
+import com.multiclone.app.ui.components.AppleLargeHeader
+import com.multiclone.app.ui.components.AppleSheetHandle
+import com.multiclone.app.ui.components.TossHairlineDivider
+import com.multiclone.app.ui.components.TossPrimaryButton
+import com.multiclone.app.ui.components.TossSecondaryButton
+import com.multiclone.app.ui.components.TossSectionCard
+import com.multiclone.app.ui.components.TossTextField
+import com.multiclone.app.ui.components.WebProfileAvatar
+import com.multiclone.app.ui.components.tossPressClickable
+import com.multiclone.app.ui.theme.AppTheme
 
-@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun WebContainerScreen(
     modifier: Modifier = Modifier,
@@ -73,12 +81,13 @@ fun WebContainerScreen(
     onPinShortcut: (WebProfile) -> Unit,
     onDeleteProfile: (WebProfile) -> Unit
 ) {
-    var showCreateDialog by remember { mutableStateOf(false) }
+    var showCreateSheet by remember { mutableStateOf(false) }
     var draftName by remember { mutableStateOf("") }
     var draftUrl by remember { mutableStateOf("") }
     var draftPresetId by remember { mutableStateOf<String?>(null) }
     var draftDesktopMode by remember { mutableStateOf(false) }
-    var draftColor by remember { mutableLongStateOf(0xFF1A56DB) }
+    var draftColor by remember { mutableLongStateOf(0xFF3182F6) }
+    var actionProfile by remember { mutableStateOf<WebProfile?>(null) }
 
     fun openCreateWithPreset(preset: WebServicePreset) {
         val existingCount = profiles.count { it.presetId == preset.id }
@@ -87,7 +96,7 @@ fun WebContainerScreen(
         draftPresetId = preset.id
         draftDesktopMode = preset.defaultDesktopMode
         draftColor = preset.accentColorHex
-        showCreateDialog = true
+        showCreateSheet = true
     }
 
     fun openCreateCustom() {
@@ -95,157 +104,268 @@ fun WebContainerScreen(
         draftUrl = "https://"
         draftPresetId = null
         draftDesktopMode = false
-        draftColor = 0xFF1A56DB
-        showCreateDialog = true
+        draftColor = 0xFF3182F6
+        showCreateSheet = true
     }
 
-    Scaffold(
-        modifier = modifier.fillMaxSize(),
-        topBar = {
-            TopAppBar(
-                title = { Text("다중 계정 웹 컨테이너", fontWeight = FontWeight.Bold) }
-            )
-        },
-        floatingActionButton = {
-            FloatingActionButton(onClick = { openCreateCustom() }) {
-                Icon(Icons.Default.Add, contentDescription = "직접 URL 추가")
-            }
-        }
-    ) { innerPadding ->
-        LazyColumn(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(innerPadding),
-            contentPadding = PaddingValues(16.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp)
-        ) {
-            if (!isMultiProfileSupported) {
-                item {
-                    Card(
-                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.errorContainer)
+    LazyColumn(
+        modifier = modifier
+            .fillMaxSize()
+            .background(AppTheme.colors.background)
+            .statusBarsPadding(),
+        contentPadding = PaddingValues(bottom = 28.dp),
+        verticalArrangement = Arrangement.spacedBy(18.dp)
+    ) {
+        item {
+            AppleLargeHeader(
+                title = "웹 컨테이너",
+                subtitle = "계정마다 완전히 분리된 독립 세션으로 실행해요",
+                trailing = {
+                    Row(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(AppTheme.colors.accentTint)
+                            .tossPressClickable { openCreateCustom() }
+                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Add,
+                            contentDescription = null,
+                            tint = AppTheme.colors.accent,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(modifier = Modifier.width(4.dp))
                         Text(
-                            text = "현재 기기의 Android System WebView가 MULTI_PROFILE을 지원하지 않습니다. Play Store에서 'Android System WebView'를 최신 버전으로 업데이트해야 프로필별 쿠키 격리가 정상 동작합니다.",
-                            modifier = Modifier.padding(12.dp),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onErrorContainer
+                            text = "직접 입력",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = AppTheme.colors.accent
                         )
                     }
                 }
-            }
+            )
+        }
 
+        if (!isMultiProfileSupported) {
             item {
-                Card(
-                    modifier = Modifier.fillMaxWidth(),
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 20.dp)
+                        .clip(RoundedCornerShape(18.dp))
+                        .background(AppTheme.colors.dangerTint)
+                        .padding(16.dp)
                 ) {
-                    Column(modifier = Modifier.padding(14.dp)) {
-                        Text(
-                            text = "빠른 웹 서비스 추가 (프리셋)",
-                            style = MaterialTheme.typography.titleSmall,
-                            fontWeight = FontWeight.SemiBold
-                        )
-                        Spacer(modifier = Modifier.height(4.dp))
-                        Text(
-                            text = "같은 서비스를 여러 번 눌러 부계정 프로필을 개수 제한 없이 추가할 수 있습니다.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                        Spacer(modifier = Modifier.height(10.dp))
-                        FlowRow(
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                    Text(
+                        text = "WebView 업데이트가 필요해요",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = AppTheme.colors.danger
+                    )
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Text(
+                        text = "현재 기기의 Android System WebView가 MULTI_PROFILE을 지원하지 않아 세션이 공유될 수 있어요.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = AppTheme.colors.textSecondary
+                    )
+                }
+            }
+        }
+
+        // 빠른 서비스 추가 4열 스쿼클 그리드
+        item {
+            TossSectionCard(modifier = Modifier.padding(horizontal = 20.dp)) {
+                Text(
+                    text = "자주 쓰는 서비스",
+                    style = MaterialTheme.typography.titleLarge,
+                    color = AppTheme.colors.textPrimary
+                )
+                Spacer(modifier = Modifier.height(4.dp))
+                Text(
+                    text = "같은 서비스를 여러 번 눌러 계정을 개수 제한 없이 추가할 수 있어요.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = AppTheme.colors.textSecondary
+                )
+                Spacer(modifier = Modifier.height(18.dp))
+
+                val rows = WebServicePresets.all.chunked(4)
+                Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
+                    rows.forEach { rowPresets ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            WebServicePresets.all.forEach { preset ->
-                                AssistChip(
+                            rowPresets.forEach { preset ->
+                                PresetAppIconTile(
+                                    preset = preset,
                                     onClick = { openCreateWithPreset(preset) },
-                                    label = { Text(preset.name) },
-                                    leadingIcon = {
-                                        Box(
-                                            modifier = Modifier
-                                                .size(10.dp)
-                                                .clip(CircleShape)
-                                                .background(Color(preset.accentColorHex))
-                                        )
-                                    }
+                                    modifier = Modifier.weight(1f)
                                 )
+                            }
+                            repeat(4 - rowPresets.size) {
+                                Spacer(modifier = Modifier.weight(1f))
                             }
                         }
                     }
                 }
             }
+        }
 
-            item {
+        // 생성된 프로필 목록
+        item {
+            Column(modifier = Modifier.padding(horizontal = 20.dp)) {
                 Text(
-                    text = "생성된 독립 웹 프로필 (${profiles.size})",
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.SemiBold
+                    text = "내 프로필 ${profiles.size}개",
+                    style = MaterialTheme.typography.titleLarge,
+                    color = AppTheme.colors.textPrimary,
+                    modifier = Modifier.padding(horizontal = 4.dp)
                 )
-            }
+                Spacer(modifier = Modifier.height(10.dp))
 
-            if (profiles.isEmpty()) {
-                item {
-                    Text(
-                        text = "위 프리셋을 선택하거나 오른쪽 아래 + 버튼으로 원하는 웹 주소를 추가해 주세요.",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-            } else {
-                items(profiles, key = { it.id }) { profile ->
-                    WebProfileDetailCard(
-                        profile = profile,
-                        onOpen = { onOpenProfile(profile) },
-                        onPin = { onPinShortcut(profile) },
-                        onDelete = { onDeleteProfile(profile) }
-                    )
+                if (profiles.isEmpty()) {
+                    TossSectionCard {
+                        Text(
+                            text = "아직 추가된 프로필이 없어요",
+                            style = MaterialTheme.typography.titleMedium,
+                            color = AppTheme.colors.textPrimary
+                        )
+                        Spacer(modifier = Modifier.height(4.dp))
+                        Text(
+                            text = "위 서비스 아이콘을 누르거나 오른쪽 상단의 '직접 입력'으로 원하는 주소를 추가해 보세요.",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = AppTheme.colors.textSecondary
+                        )
+                    }
+                } else {
+                    AppleGroupedSurface {
+                        profiles.forEachIndexed { index, profile ->
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable { onOpenProfile(profile) }
+                                    .padding(horizontal = 18.dp, vertical = 14.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                WebProfileAvatar(
+                                    label = profile.displayName,
+                                    accentColorHex = profile.accentColorHex,
+                                    size = 44.dp
+                                )
+                                Spacer(modifier = Modifier.width(14.dp))
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = profile.displayName,
+                                        style = MaterialTheme.typography.titleMedium,
+                                        color = AppTheme.colors.textPrimary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Spacer(modifier = Modifier.height(2.dp))
+                                    Text(
+                                        text = "${profile.url.removePrefix("https://").removePrefix("http://").trimEnd('/')} · ${if (profile.useDesktopMode) "데스크톱" else "모바일"}",
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = AppTheme.colors.textSecondary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                IconButton(onClick = { actionProfile = profile }) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.MoreHoriz,
+                                        contentDescription = "더보기",
+                                        tint = AppTheme.colors.textTertiary
+                                    )
+                                }
+                            }
+                            if (index < profiles.lastIndex) {
+                                TossHairlineDivider(startIndent = 76.dp)
+                            }
+                        }
+                    }
                 }
             }
         }
     }
 
-    if (showCreateDialog) {
-        AlertDialog(
-            onDismissRequest = { showCreateDialog = false },
-            title = { Text("새 웹 프로필 추가", fontWeight = FontWeight.Bold) },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    OutlinedTextField(
-                        value = draftName,
-                        onValueChange = { draftName = it },
-                        modifier = Modifier.fillMaxWidth(),
-                        label = { Text("프로필 이름 (예: Instagram 부계정 1)") },
-                        singleLine = true
+    // 새 프로필 생성 바텀시트
+    if (showCreateSheet) {
+        ModalBottomSheet(
+            onDismissRequest = { showCreateSheet = false },
+            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+            containerColor = AppTheme.colors.surface,
+            shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
+            dragHandle = { AppleSheetHandle() }
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .navigationBarsPadding()
+                    .padding(horizontal = 22.dp, vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(16.dp)
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    WebProfileAvatar(
+                        label = draftName.ifBlank { "W" },
+                        accentColorHex = draftColor,
+                        size = 46.dp
                     )
-                    OutlinedTextField(
-                        value = draftUrl,
-                        onValueChange = { draftUrl = it },
-                        modifier = Modifier.fillMaxWidth(),
-                        label = { Text("시작 URL") },
-                        singleLine = true
+                    Spacer(modifier = Modifier.width(12.dp))
+                    Text(
+                        text = "새 웹 프로필 만들기",
+                        style = MaterialTheme.typography.titleLarge,
+                        color = AppTheme.colors.textPrimary
                     )
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text("데스크톱 모드로 열기", style = MaterialTheme.typography.bodyMedium)
-                            Text(
-                                "Slack·Discord 등 PC 웹이 편한 서비스에 권장",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                        Switch(
-                            checked = draftDesktopMode,
-                            onCheckedChange = { draftDesktopMode = it }
+                }
+
+                TossTextField(
+                    label = "프로필 이름",
+                    value = draftName,
+                    onValueChange = { draftName = it },
+                    placeholder = "예: Instagram 부계정"
+                )
+
+                TossTextField(
+                    label = "시작 주소 (URL)",
+                    value = draftUrl,
+                    onValueChange = { draftUrl = it },
+                    placeholder = "https://example.com"
+                )
+
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(AppTheme.colors.inputBackground)
+                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "데스크톱 모드로 열기",
+                            style = MaterialTheme.typography.titleMedium,
+                            color = AppTheme.colors.textPrimary
+                        )
+                        Text(
+                            text = "Slack, Discord처럼 PC 화면이 편한 서비스에 좋아요",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = AppTheme.colors.textSecondary
                         )
                     }
+                    Spacer(modifier = Modifier.width(10.dp))
+                    Switch(
+                        checked = draftDesktopMode,
+                        onCheckedChange = { draftDesktopMode = it },
+                        colors = SwitchDefaults.colors(
+                            checkedThumbColor = Color.White,
+                            checkedTrackColor = AppTheme.colors.accent
+                        )
+                    )
                 }
-            },
-            confirmButton = {
-                Button(
+
+                TossPrimaryButton(
+                    text = "프로필 만들기",
+                    enabled = draftName.isNotBlank() && draftUrl.isNotBlank(),
                     onClick = {
                         onCreateProfile(
                             draftName,
@@ -254,80 +374,164 @@ fun WebContainerScreen(
                             draftDesktopMode,
                             draftColor
                         )
-                        showCreateDialog = false
-                    },
-                    enabled = draftName.isNotBlank() && draftUrl.isNotBlank()
-                ) {
-                    Text("생성")
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { showCreateDialog = false }) {
-                    Text("취소")
-                }
+                        showCreateSheet = false
+                    }
+                )
+
+                TossSecondaryButton(
+                    text = "취소",
+                    onClick = { showCreateSheet = false },
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Spacer(modifier = Modifier.height(6.dp))
             }
+        }
+    }
+
+    // 프로필 액션 바텀시트
+    val selected = actionProfile
+    if (selected != null) {
+        ModalBottomSheet(
+            onDismissRequest = { actionProfile = null },
+            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+            containerColor = AppTheme.colors.surface,
+            shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
+            dragHandle = { AppleSheetHandle() }
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .navigationBarsPadding()
+                    .padding(horizontal = 20.dp, vertical = 8.dp)
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    WebProfileAvatar(
+                        label = selected.displayName,
+                        accentColorHex = selected.accentColorHex,
+                        size = 44.dp
+                    )
+                    Spacer(modifier = Modifier.width(12.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = selected.displayName,
+                            style = MaterialTheme.typography.titleMedium,
+                            color = AppTheme.colors.textPrimary
+                        )
+                        Text(
+                            text = selected.url,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = AppTheme.colors.textSecondary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+                Spacer(modifier = Modifier.height(14.dp))
+                TossHairlineDivider()
+                WebSheetActionRow(
+                    icon = Icons.AutoMirrored.Rounded.OpenInNew,
+                    label = "독립 창으로 열기",
+                    tint = AppTheme.colors.textPrimary
+                ) {
+                    actionProfile = null
+                    onOpenProfile(selected)
+                }
+                WebSheetActionRow(
+                    icon = Icons.Rounded.PushPin,
+                    label = "홈 화면 바로가기 추가",
+                    tint = AppTheme.colors.textPrimary
+                ) {
+                    actionProfile = null
+                    onPinShortcut(selected)
+                }
+                WebSheetActionRow(
+                    icon = Icons.Rounded.DeleteOutline,
+                    label = "프로필 및 로그인 세션 삭제",
+                    tint = AppTheme.colors.danger
+                ) {
+                    actionProfile = null
+                    onDeleteProfile(selected)
+                }
+                Spacer(modifier = Modifier.height(8.dp))
+            }
+        }
+    }
+}
+
+@Composable
+private fun PresetAppIconTile(
+    preset: WebServicePreset,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val shortLabel = preset.name
+        .substringBefore(" (")
+        .removeSuffix(" Web")
+
+    Column(
+        modifier = modifier
+            .clip(RoundedCornerShape(16.dp))
+            .tossPressClickable(onClick = onClick)
+            .padding(vertical = 4.dp),
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+        Box(
+            modifier = Modifier
+                .size(52.dp)
+                .clip(RoundedCornerShape(15.dp))
+                .background(Color(preset.accentColorHex))
+                .border(
+                    width = 0.8.dp,
+                    color = Color.White.copy(alpha = if (AppTheme.colors.isDark) 0.14f else 0.06f),
+                    shape = RoundedCornerShape(15.dp)
+                ),
+            contentAlignment = Alignment.Center
+        ) {
+            Text(
+                text = shortLabel.first().uppercase(),
+                style = MaterialTheme.typography.titleLarge,
+                color = Color.White
+            )
+        }
+        Spacer(modifier = Modifier.height(7.dp))
+        Text(
+            text = shortLabel,
+            style = MaterialTheme.typography.labelMedium,
+            color = AppTheme.colors.textPrimary,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            textAlign = TextAlign.Center
         )
     }
 }
 
 @Composable
-private fun WebProfileDetailCard(
-    profile: WebProfile,
-    onOpen: () -> Unit,
-    onPin: () -> Unit,
-    onDelete: () -> Unit
+private fun WebSheetActionRow(
+    icon: ImageVector,
+    label: String,
+    tint: Color,
+    onClick: () -> Unit
 ) {
-    Card(modifier = Modifier.fillMaxWidth()) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(14.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Box(
-                modifier = Modifier
-                    .size(44.dp)
-                    .clip(CircleShape)
-                    .background(Color(profile.accentColorHex)),
-                contentAlignment = Alignment.Center
-            ) {
-                Text(
-                    text = profile.displayName.firstOrNull()?.uppercase() ?: "W",
-                    color = Color.White,
-                    fontWeight = FontWeight.Bold
-                )
-            }
-            Spacer(modifier = Modifier.width(12.dp))
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = profile.displayName,
-                    style = MaterialTheme.typography.titleSmall,
-                    fontWeight = FontWeight.SemiBold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-                Text(
-                    text = profile.url,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-                Text(
-                    text = "세션 ID: ${profile.profileKey} · ${if (profile.useDesktopMode) "데스크톱" else "모바일"}",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
-            IconButton(onClick = onOpen) {
-                Icon(Icons.AutoMirrored.Filled.OpenInNew, contentDescription = "열기")
-            }
-            IconButton(onClick = onPin) {
-                Icon(Icons.Default.PushPin, contentDescription = "홈 화면 고정")
-            }
-            IconButton(onClick = onDelete) {
-                Icon(Icons.Default.Delete, contentDescription = "삭제")
-            }
-        }
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(14.dp))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 6.dp, vertical = 15.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = null,
+            tint = tint,
+            modifier = Modifier.size(22.dp)
+        )
+        Spacer(modifier = Modifier.width(14.dp))
+        Text(
+            text = label,
+            style = MaterialTheme.typography.bodyLarge,
+            fontWeight = FontWeight.Medium,
+            color = tint
+        )
     }
 }
