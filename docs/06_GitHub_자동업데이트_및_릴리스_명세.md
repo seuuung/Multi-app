@@ -48,9 +48,9 @@ sequenceDiagram
 
     App->>API: GET /repos/{owner}/{repo}/releases/assets/{id}<br/>Accept: application/octet-stream<br/>Authorization: Bearer PAT (followRedirects=false)
     API-->>App: 302 Found (Location: 서명된 임시 URL)
-    App->>CDN: GET Location URL (Authorization 헤더 제외)
+    App->>CDN: GET Location URL (Authorization 헤더 제외, HTTPS 강제)
     CDN-->>App: 200 OK (APK 바이너리 스트림)
-    App->>App: 파일 크기 + ZIP 매직바이트(PK) 검증
+    App->>App: 파일명 Path Traversal 정규화 + 크기 + ZIP(PK) + SHA-256 digest 검증
     App->>App: SplitApkInstaller로 자기 자신 업데이트 세션 커밋
 ```
 

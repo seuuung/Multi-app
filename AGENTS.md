@@ -81,7 +81,8 @@ Multi-app/
 4. **ZIP 정렬 및 서명 규격**: `resources.arsc`는 4바이트, `.so` 라이브러리는 Android 15 16KB 페이지를 고려해 16384바이트 무압축(`STORED`) 정렬을 유지하고, 기존 `META-INF/` 서명 파일을 제거한 뒤 `apksig` v1/v2/v3 서명을 수행한다.
 5. **WebView Profile 연결 순서**: `WebProfileActivity`에서 `WebViewCompat.setProfile(webView, profileKey)`는 반드시 최초 `loadUrl()` 호출 이전에 실행해야 하며, 쿠키 설정은 프로필 전용 `Profile.cookieManager`에 적용한다.
 6. **권한 및 임시 캐시 관리**: `REQUEST_INSTALL_PACKAGES` 미허용 시 설치 세션을 생성하지 않고 시스템 설정으로 유도하며, 복제 파이프라인 종료 시 `cacheDir/clone_work/<uuid>` 임시 디렉터리를 반드시 정리한다.
-7. **비공개 GitHub 릴리스 보안 및 리다이렉트 규격**: 비공개 저장소 PAT는 `UpdateConfigStore`에서 `AndroidKeyStore`(AES-256-GCM)로 암호화 저장하고 코드/APK에 하드코딩하지 않는다. APK 다운로드 시 1단계 GitHub Asset API(`Accept: application/octet-stream` + `Bearer` 토큰)로 `302 Location`을 얻은 뒤, 2단계 임시 URL 요청에는 `Authorization` 헤더를 반드시 제외한다.
+7. **비공개 GitHub 릴리스 보안 및 리다이렉트 규격**: 비공개 저장소 PAT와 로컬 APK 서명 키스토어 비밀번호는 모두 `KeystoreSecretBox`(`AndroidKeyStore` AES-256-GCM)로 암호화 저장하고 코드/APK에 하드코딩하지 않는다. APK 다운로드 시 프로덕션에서는 `https://` 스킴을 강제하고 2단계 임시 URL 요청에서 `Authorization` 헤더를 제외하며, 릴리스 에셋 `digest`(`sha256:...`)가 존재할 경우 SHA-256 무결성 검증을 통과해야 한다.
+8. **Exported WebProfileActivity 및 평문 통신 차단**: `WebProfileActivity`는 외부 인텐트의 URL·이름을 신뢰하지 않고 `EXTRA_PROFILE_KEY`로 Room DB(`web_profiles`)에 등록된 공식 프로필만 로드한다. `AndroidManifest.xml`은 `usesCleartextTraffic="false"`, WebView는 `MIXED_CONTENT_NEVER_ALLOW`를 유지한다.
 
 ---
 
