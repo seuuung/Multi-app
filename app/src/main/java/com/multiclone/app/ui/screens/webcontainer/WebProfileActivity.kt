@@ -65,6 +65,8 @@ import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Computer
 import androidx.compose.material.icons.rounded.GppGood
 import androidx.compose.material.icons.rounded.GppMaybe
+import androidx.compose.material.icons.rounded.Home
+import androidx.compose.material.icons.rounded.MoreHoriz
 import androidx.compose.material.icons.rounded.PhoneAndroid
 import androidx.compose.material.icons.rounded.PushPin
 import androidx.compose.material.icons.rounded.Refresh
@@ -385,6 +387,7 @@ class WebProfileActivity : FragmentActivity() {
             blockedAdsCount = 0
         }
         var showAdBlockSheet by remember { mutableStateOf(false) }
+        var showMoreToolsSheet by remember { mutableStateOf(false) }
         var fullscreenCustomView by remember { mutableStateOf<View?>(null) }
         var fullscreenCustomViewCallback by remember {
             mutableStateOf<WebChromeClient.CustomViewCallback?>(null)
@@ -437,6 +440,17 @@ class WebProfileActivity : FragmentActivity() {
             }
             isEditingAddress = false
             keyboardController?.hide()
+        }
+
+        val navigateToProfileHome: () -> Unit = {
+            isAwaitingInitialScrollRestore = false
+            currentUrl = profile.url
+            latestVisitedUrl = profile.url
+            currentPageUrlForAdBlock = profile.url
+            latestScrollX = 0
+            latestScrollY = 0
+            webViewRef?.loadUrl(profile.url)
+            navigationStateStore.saveState(profile.profileKey, profile.url, 0, 0)
         }
 
         LaunchedEffect(isEditingAddress) {
@@ -598,45 +612,19 @@ class WebProfileActivity : FragmentActivity() {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(54.dp)
-                            .padding(horizontal = 4.dp),
+                            .height(52.dp)
+                            .padding(start = 12.dp, end = 6.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        IconButton(
-                            onClick = { navigateBackSkippingInterstitial(webViewRef) },
-                            enabled = canGoBack,
-                            modifier = Modifier.size(32.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
-                                contentDescription = "뒤로",
-                                tint = if (canGoBack) AppTheme.colors.textPrimary else AppTheme.colors.textTertiary.copy(alpha = 0.4f),
-                                modifier = Modifier.size(19.dp)
-                            )
-                        }
-                        IconButton(
-                            onClick = { webViewRef?.goForward() },
-                            enabled = canGoForward,
-                            modifier = Modifier.size(32.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.AutoMirrored.Rounded.ArrowForward,
-                                contentDescription = "앞으로",
-                                tint = if (canGoForward) AppTheme.colors.textPrimary else AppTheme.colors.textTertiary.copy(alpha = 0.4f),
-                                modifier = Modifier.size(19.dp)
-                            )
-                        }
-
-                        // 중앙 프로필/도메인 주소 캡슐 (탭하면 주소 입력 및 검색 모드로 전환)
+                        // 넓은 중앙 프로필/도메인 주소 캡슐 (탭하면 주소 입력 및 검색 모드로 전환)
                         Row(
                             modifier = Modifier
                                 .weight(1f)
                                 .height(36.dp)
-                                .padding(horizontal = 4.dp)
                                 .clip(RoundedCornerShape(12.dp))
                                 .background(AppTheme.colors.inputBackground)
                                 .clickable { isEditingAddress = true }
-                                .padding(horizontal = 10.dp),
+                                .padding(horizontal = 12.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Box(
@@ -656,18 +644,20 @@ class WebProfileActivity : FragmentActivity() {
                                     overflow = TextOverflow.Ellipsis
                                 )
                             }
-                            Spacer(modifier = Modifier.width(4.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
                             Icon(
                                 imageVector = Icons.Rounded.Search,
                                 contentDescription = "주소 입력 또는 검색",
                                 tint = AppTheme.colors.textTertiary,
-                                modifier = Modifier.size(15.dp)
+                                modifier = Modifier.size(16.dp)
                             )
                         }
 
+                        Spacer(modifier = Modifier.width(4.dp))
+
                         IconButton(
                             onClick = { showAdBlockSheet = true },
-                            modifier = Modifier.size(32.dp)
+                            modifier = Modifier.size(36.dp)
                         ) {
                             Icon(
                                 imageVector = if (isAdBlockActiveOnSite) {
@@ -681,63 +671,31 @@ class WebProfileActivity : FragmentActivity() {
                                 } else {
                                     AppTheme.colors.textTertiary
                                 },
-                                modifier = Modifier.size(19.dp)
-                            )
-                        }
-
-                        IconButton(
-                            onClick = {
-                                desktopMode = !desktopMode
-                                webViewRef?.let { wv ->
-                                    applyUserAgent(wv, desktopMode)
-                                    wv.reload()
-                                }
-                            },
-                            modifier = Modifier.size(32.dp)
-                        ) {
-                            Icon(
-                                imageVector = if (desktopMode) Icons.Rounded.Computer else Icons.Rounded.PhoneAndroid,
-                                contentDescription = if (desktopMode) "데스크톱 모드" else "모바일 모드",
-                                tint = if (desktopMode) AppTheme.colors.accent else AppTheme.colors.textSecondary,
-                                modifier = Modifier.size(19.dp)
+                                modifier = Modifier.size(20.dp)
                             )
                         }
 
                         IconButton(
                             onClick = { webViewRef?.reload() },
-                            modifier = Modifier.size(32.dp)
+                            modifier = Modifier.size(36.dp)
                         ) {
                             Icon(
                                 imageVector = Icons.Rounded.Refresh,
                                 contentDescription = "새로고침",
                                 tint = AppTheme.colors.textSecondary,
-                                modifier = Modifier.size(19.dp)
+                                modifier = Modifier.size(20.dp)
                             )
-                        }
-
-                        if (allowPinShortcut) {
-                            IconButton(
-                                onClick = onPinShortcut,
-                                modifier = Modifier.size(32.dp)
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.PushPin,
-                                    contentDescription = "홈 화면 고정",
-                                    tint = AppTheme.colors.textSecondary,
-                                    modifier = Modifier.size(18.dp)
-                                )
-                            }
                         }
 
                         IconButton(
                             onClick = onClose,
-                            modifier = Modifier.size(32.dp)
+                            modifier = Modifier.size(36.dp)
                         ) {
                             Icon(
                                 imageVector = Icons.Rounded.Close,
                                 contentDescription = "닫기",
                                 tint = AppTheme.colors.textSecondary,
-                                modifier = Modifier.size(19.dp)
+                                modifier = Modifier.size(20.dp)
                             )
                         }
                     }
@@ -765,6 +723,11 @@ class WebProfileActivity : FragmentActivity() {
                 )
             }
 
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+            ) {
             androidx.compose.runtime.key(webViewRecreationKey) {
             AndroidView(
                 modifier = Modifier.fillMaxSize(),
@@ -1280,6 +1243,85 @@ class WebProfileActivity : FragmentActivity() {
                 }
             )
             }
+            }
+
+            // Safari 스타일 하단 슬림 탐색 바 (주소 편집 중에는 숨겨 입력 공간 확보)
+            if (!isEditingAddress) {
+                TossHairlineDivider()
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(48.dp)
+                        .background(AppTheme.colors.surface)
+                        .padding(horizontal = 8.dp),
+                    horizontalArrangement = Arrangement.SpaceEvenly,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    IconButton(
+                        onClick = { navigateBackSkippingInterstitial(webViewRef) },
+                        enabled = canGoBack,
+                        modifier = Modifier.size(40.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
+                            contentDescription = "뒤로",
+                            tint = if (canGoBack) AppTheme.colors.textPrimary else AppTheme.colors.textTertiary.copy(alpha = 0.4f),
+                            modifier = Modifier.size(21.dp)
+                        )
+                    }
+                    IconButton(
+                        onClick = { webViewRef?.goForward() },
+                        enabled = canGoForward,
+                        modifier = Modifier.size(40.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Rounded.ArrowForward,
+                            contentDescription = "앞으로",
+                            tint = if (canGoForward) AppTheme.colors.textPrimary else AppTheme.colors.textTertiary.copy(alpha = 0.4f),
+                            modifier = Modifier.size(21.dp)
+                        )
+                    }
+                    IconButton(
+                        onClick = navigateToProfileHome,
+                        modifier = Modifier.size(40.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Home,
+                            contentDescription = "프로필 홈으로 이동",
+                            tint = AppTheme.colors.textPrimary,
+                            modifier = Modifier.size(22.dp)
+                        )
+                    }
+                    IconButton(
+                        onClick = {
+                            desktopMode = !desktopMode
+                            webViewRef?.let { wv ->
+                                applyUserAgent(wv, desktopMode)
+                                wv.reload()
+                            }
+                        },
+                        modifier = Modifier.size(40.dp)
+                    ) {
+                        Icon(
+                            imageVector = if (desktopMode) Icons.Rounded.Computer else Icons.Rounded.PhoneAndroid,
+                            contentDescription = if (desktopMode) "데스크톱 모드" else "모바일 모드",
+                            tint = if (desktopMode) AppTheme.colors.accent else AppTheme.colors.textSecondary,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
+                    IconButton(
+                        onClick = { showMoreToolsSheet = true },
+                        modifier = Modifier.size(40.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.MoreHoriz,
+                            contentDescription = "더보기",
+                            tint = AppTheme.colors.textSecondary,
+                            modifier = Modifier.size(21.dp)
+                        )
+                    }
+                }
+            }
         }
 
         // 정상 window.open() 자식 팝업 오버레이 (OAuth 로그인 등 window.opener 유지)
@@ -1369,6 +1411,112 @@ class WebProfileActivity : FragmentActivity() {
                 )
             }
         }
+        }
+
+        if (showMoreToolsSheet) {
+            ModalBottomSheet(
+                onDismissRequest = { showMoreToolsSheet = false },
+                sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+                containerColor = AppTheme.colors.surface,
+                shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
+                dragHandle = { AppleSheetHandle() }
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .navigationBarsPadding()
+                        .padding(horizontal = 20.dp, vertical = 8.dp)
+                ) {
+                    Text(
+                        text = profile.displayName,
+                        style = MaterialTheme.typography.titleLarge,
+                        color = AppTheme.colors.textPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Spacer(modifier = Modifier.height(12.dp))
+                    TossHairlineDivider()
+
+                    if (allowPinShortcut) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(14.dp))
+                                .clickable {
+                                    showMoreToolsSheet = false
+                                    onPinShortcut()
+                                }
+                                .padding(horizontal = 6.dp, vertical = 15.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.PushPin,
+                                contentDescription = null,
+                                tint = AppTheme.colors.textPrimary,
+                                modifier = Modifier.size(21.dp)
+                            )
+                            Spacer(modifier = Modifier.width(14.dp))
+                            Text(
+                                text = "홈 화면 바로가기 추가",
+                                style = MaterialTheme.typography.bodyLarge,
+                                color = AppTheme.colors.textPrimary
+                            )
+                        }
+                    }
+
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(14.dp))
+                            .clickable {
+                                showMoreToolsSheet = false
+                                showAdBlockSheet = true
+                            }
+                            .padding(horizontal = 6.dp, vertical = 15.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            imageVector = if (isAdBlockActiveOnSite) Icons.Rounded.GppGood else Icons.Rounded.GppMaybe,
+                            contentDescription = null,
+                            tint = if (isAdBlockActiveOnSite) AppTheme.colors.accent else AppTheme.colors.textPrimary,
+                            modifier = Modifier.size(21.dp)
+                        )
+                        Spacer(modifier = Modifier.width(14.dp))
+                        Text(
+                            text = "광고 차단 설정",
+                            style = MaterialTheme.typography.bodyLarge,
+                            color = AppTheme.colors.textPrimary
+                        )
+                    }
+
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(14.dp))
+                            .clickable {
+                                showMoreToolsSheet = false
+                                webViewRef?.reload()
+                            }
+                            .padding(horizontal = 6.dp, vertical = 15.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Refresh,
+                            contentDescription = null,
+                            tint = AppTheme.colors.textPrimary,
+                            modifier = Modifier.size(21.dp)
+                        )
+                        Spacer(modifier = Modifier.width(14.dp))
+                        Text(
+                            text = "새로고침",
+                            style = MaterialTheme.typography.bodyLarge,
+                            color = AppTheme.colors.textPrimary
+                        )
+                    }
+
+                    Spacer(modifier = Modifier.height(8.dp))
+                }
+            }
         }
 
         if (showAdBlockSheet) {
