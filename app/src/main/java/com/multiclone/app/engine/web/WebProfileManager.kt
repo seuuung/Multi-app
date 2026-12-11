@@ -1,5 +1,6 @@
 package com.multiclone.app.engine.web
 
+import android.webkit.CookieManager
 import android.webkit.WebView
 import androidx.webkit.Profile
 import androidx.webkit.ProfileStore
@@ -24,6 +25,22 @@ class WebProfileManager {
         profile.cookieManager.setAcceptCookie(true)
         profile.cookieManager.setAcceptThirdPartyCookies(webView, true)
         return profile
+    }
+
+    fun getCookieManager(profileKey: String): CookieManager {
+        if (isMultiProfileSupported()) {
+            val profileCookieManager = runCatching {
+                ProfileStore.getInstance().getProfile(profileKey)?.cookieManager
+            }.getOrNull()
+            if (profileCookieManager != null) return profileCookieManager
+        }
+        return CookieManager.getInstance()
+    }
+
+    fun flushCookies(profileKey: String) {
+        runCatching {
+            getCookieManager(profileKey).flush()
+        }
     }
 
     fun deleteProfileData(profileKey: String): Boolean {

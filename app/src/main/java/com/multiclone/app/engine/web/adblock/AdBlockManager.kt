@@ -196,6 +196,9 @@ class AdBlockManager(private val context: Context) {
         return WebResourceResponse(
             "text/plain",
             "utf-8",
+            204,
+            "No Content",
+            mapOf("Access-Control-Allow-Origin" to "*"),
             ByteArrayInputStream(ByteArray(0))
         )
     }

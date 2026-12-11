@@ -2,18 +2,22 @@ package com.multiclone.app.ui.screens.webcontainer
 
 import android.annotation.SuppressLint
 import android.app.ActivityManager
+import android.app.DownloadManager
 import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.Environment
 import android.os.Message
 import android.view.View
 import android.view.ViewGroup
 import android.webkit.CookieManager
 import android.webkit.JsResult
 import android.webkit.PermissionRequest
+import android.webkit.RenderProcessGoneDetail
+import android.webkit.URLUtil
 import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
@@ -43,6 +47,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -103,6 +108,7 @@ import com.multiclone.app.MultiCloneApplication
 import com.multiclone.app.domain.model.WebProfile
 import com.multiclone.app.engine.security.BiometricAuthHelper
 import com.multiclone.app.engine.security.PrivacyConfigStore
+import com.multiclone.app.engine.web.WebChromeCompatHelper
 import com.multiclone.app.engine.web.WebNavigationStateStore
 import com.multiclone.app.engine.web.WebProfileManager
 import com.multiclone.app.engine.web.WebShortcutManager
@@ -129,6 +135,7 @@ class WebProfileActivity : FragmentActivity() {
 
     private var activeProfileKey: String? = null
     private var activeWebView: WebView? = null
+    private var activeChildPopupWebView: WebView? = null
     @Volatile
     private var currentPageUrlForAdBlock: String? = null
     private var latestVisitedUrl: String? = null
@@ -146,7 +153,13 @@ class WebProfileActivity : FragmentActivity() {
         filePathCallback = null
         if (callback == null) return@registerForActivityResult
 
-        val uris = WebChromeClient.FileChooserParams.parseResult(result.resultCode, result.data)
+        val data = result.data
+        val uris: Array<Uri>? = if (result.resultCode == RESULT_OK && data?.clipData != null) {
+            val clipData = data.clipData!!
+            Array(clipData.itemCount) { index -> clipData.getItemAt(index).uri }
+        } else {
+            WebChromeClient.FileChooserParams.parseResult(result.resultCode, data)
+        }
         callback.onReceiveValue(uris)
     }
 
@@ -256,13 +269,23 @@ class WebProfileActivity : FragmentActivity() {
         }
     }
 
+    override fun onResume() {
+        super.onResume()
+        activeWebView?.onResume()
+        activeChildPopupWebView?.onResume()
+    }
+
     override fun onPause() {
         persistActiveNavigationState()
+        activeProfileKey?.let { profileManager.flushCookies(it) }
+        activeChildPopupWebView?.onPause()
+        activeWebView?.onPause()
         super.onPause()
     }
 
     override fun onStop() {
         persistActiveNavigationState()
+        activeProfileKey?.let { profileManager.flushCookies(it) }
         super.onStop()
     }
 
@@ -322,6 +345,22 @@ class WebProfileActivity : FragmentActivity() {
         var fullscreenCustomViewCallback by remember {
             mutableStateOf<WebChromeClient.CustomViewCallback?>(null)
         }
+        var popupOverlayWebView by remember { mutableStateOf<WebView?>(null) }
+        var popupOverlayUrl by remember { mutableStateOf("") }
+        var webViewRecreationKey by remember { mutableIntStateOf(0) }
+
+        val dismissPopupOverlay: () -> Unit = {
+            val existing = popupOverlayWebView
+            popupOverlayWebView = null
+            popupOverlayUrl = ""
+            if (activeChildPopupWebView === existing) {
+                activeChildPopupWebView = null
+            }
+            existing?.let { pv ->
+                pv.stopLoading()
+                pv.destroy()
+            }
+        }
 
         val currentHost = remember(currentUrl) { AdBlockFilterParser.extractHost(currentUrl) }
         val isSiteAllowlisted = remember(currentHost, adBlockState.allowlistedHosts) {
@@ -378,13 +417,26 @@ class WebProfileActivity : FragmentActivity() {
             }
         }
 
-        BackHandler(enabled = fullscreenCustomView != null || isEditingAddress || canGoBack) {
+        BackHandler(
+            enabled = fullscreenCustomView != null ||
+                popupOverlayWebView != null ||
+                isEditingAddress ||
+                canGoBack
+        ) {
             when {
                 fullscreenCustomView != null -> {
                     val callback = fullscreenCustomViewCallback
                     fullscreenCustomView = null
                     fullscreenCustomViewCallback = null
                     callback?.onCustomViewHidden()
+                }
+                popupOverlayWebView != null -> {
+                    val pv = popupOverlayWebView
+                    if (pv?.canGoBack() == true) {
+                        pv.goBack()
+                    } else {
+                        dismissPopupOverlay()
+                    }
                 }
                 isEditingAddress -> {
                     isEditingAddress = false
@@ -400,6 +452,7 @@ class WebProfileActivity : FragmentActivity() {
                 .fillMaxSize()
                 .background(AppTheme.colors.surface)
                 .navigationBarsPadding()
+                .imePadding()
         ) {
             // Safari 스타일 미니멀 상단 바
             Column(
@@ -674,6 +727,7 @@ class WebProfileActivity : FragmentActivity() {
                 }
             }
 
+            androidx.compose.runtime.key(webViewRecreationKey) {
             AndroidView(
                 modifier = Modifier.fillMaxSize(),
                 factory = { ctx ->
@@ -734,20 +788,8 @@ class WebProfileActivity : FragmentActivity() {
                             CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
                         }
 
-                        settings.apply {
-                            javaScriptEnabled = true
-                            domStorageEnabled = true
-                            allowFileAccess = false
-                            setSupportMultipleWindows(true)
-                            javaScriptCanOpenWindowsAutomatically = false
-                            mediaPlaybackRequiresUserGesture = false
-                            loadWithOverviewMode = true
-                            useWideViewPort = true
-                            builtInZoomControls = true
-                            displayZoomControls = false
-                            mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
-                        }
-                        applyUserAgent(this, desktopMode)
+                        configureChromeWebSettings(this, desktopMode)
+                        attachDownloadListener(this, profile.profileKey)
 
                         setOnTouchListener { _, _ ->
                             if (!userTouchedScroll) {
@@ -801,11 +843,22 @@ class WebProfileActivity : FragmentActivity() {
                                 request: WebResourceRequest?
                             ): Boolean {
                                 val targetUri = request?.url ?: return false
+                                val targetUrl = targetUri.toString()
                                 val scheme = targetUri.scheme?.lowercase() ?: return false
+                                if (scheme == "intent") {
+                                    val fallback = WebChromeCompatHelper.extractIntentFallbackUrl(targetUrl)
+                                    if (fallback != null && !adBlockManager.shouldBlockNavigation(
+                                            targetUrl = fallback,
+                                            pageUrl = currentPageUrlForAdBlock
+                                        )
+                                    ) {
+                                        view?.loadUrl(fallback)
+                                    }
+                                    return true
+                                }
                                 if (!(scheme == "http" || scheme == "https")) {
                                     return true
                                 }
-                                val targetUrl = targetUri.toString()
                                 if (adBlockManager.shouldBlockNavigation(
                                         targetUrl = targetUrl,
                                         pageUrl = currentPageUrlForAdBlock
@@ -815,6 +868,22 @@ class WebProfileActivity : FragmentActivity() {
                                     return true
                                 }
                                 return false
+                            }
+
+                            override fun onRenderProcessGone(
+                                view: WebView?,
+                                detail: RenderProcessGoneDetail?
+                            ): Boolean {
+                                persistActiveNavigationState()
+                                view?.post {
+                                    Toast.makeText(
+                                        this@WebProfileActivity,
+                                        "웹 페이지를 복구하는 중입니다.",
+                                        Toast.LENGTH_SHORT
+                                    ).show()
+                                    webViewRecreationKey++
+                                }
+                                return true
                             }
 
                             override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
@@ -898,6 +967,10 @@ class WebProfileActivity : FragmentActivity() {
                         }
 
                         webChromeClient = object : WebChromeClient() {
+                            override fun getDefaultVideoPoster(): Bitmap {
+                                return Bitmap.createBitmap(1, 1, Bitmap.Config.ARGB_8888)
+                            }
+
                             override fun onProgressChanged(view: WebView?, newProgress: Int) {
                                 loadProgress = newProgress / 100f
                             }
@@ -926,43 +999,121 @@ class WebProfileActivity : FragmentActivity() {
                                 val transport = resultMsg?.obj as? WebView.WebViewTransport
                                     ?: return false
 
-                                // 임시 인터셉터 WebView로 팝업 목적지 URL을 먼저 검사해 광고 팝언더를 차단합니다.
+                                // 동일 격리 프로필의 자식 WebView를 생성해 광고 팝언더는 선차단하고,
+                                // 정상 OAuth/로그인 팝업은 window.opener를 유지한 채 오버레이로 엽니다.
+                                var popupShown = false
                                 var destroyed = false
-                                val tempPopupView = WebView(ctx)
-                                val cleanup = Runnable {
-                                    if (!destroyed) {
+                                val childPopupPageUrl =
+                                    java.util.concurrent.atomic.AtomicReference(currentPageUrlForAdBlock)
+                                val childPopupView = WebView(ctx).apply {
+                                    layoutParams = ViewGroup.LayoutParams(
+                                        ViewGroup.LayoutParams.MATCH_PARENT,
+                                        ViewGroup.LayoutParams.MATCH_PARENT
+                                    )
+                                    val childProfile = profileManager.attachProfile(this, profile.profileKey)
+                                    if (childProfile == null) {
+                                        CookieManager.getInstance().setAcceptCookie(true)
+                                        CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
+                                    }
+                                    configureChromeWebSettings(this, desktopMode)
+                                    attachDownloadListener(this, profile.profileKey)
+                                }
+
+                                val cleanupIfUnused = Runnable {
+                                    if (!popupShown && !destroyed) {
                                         destroyed = true
-                                        tempPopupView.stopLoading()
-                                        tempPopupView.destroy()
+                                        childPopupView.stopLoading()
+                                        childPopupView.destroy()
                                     }
                                 }
 
-                                tempPopupView.webViewClient = object : WebViewClient() {
+                                childPopupView.webViewClient = object : WebViewClient() {
+                                    override fun shouldInterceptRequest(
+                                        popupView: WebView?,
+                                        request: WebResourceRequest?
+                                    ): WebResourceResponse? {
+                                        val reqUrl = request?.url?.toString() ?: return null
+                                        val activePage = childPopupPageUrl.get() ?: currentPageUrlForAdBlock
+                                        if (adBlockManager.shouldBlock(reqUrl, activePage, request.isForMainFrame)) {
+                                            parentView.post { blockedAdsCount++ }
+                                            return adBlockManager.createEmptyBlockedResponse()
+                                        }
+                                        return super.shouldInterceptRequest(popupView, request)
+                                    }
+
                                     override fun shouldOverrideUrlLoading(
                                         popupView: WebView?,
                                         request: WebResourceRequest?
                                     ): Boolean {
                                         val popupUrl = request?.url?.toString().orEmpty()
-                                        val blocked = !isAllowedWebUrl(popupUrl) ||
-                                            adBlockManager.shouldBlockPopup(
-                                                targetUrl = popupUrl,
-                                                pageUrl = currentPageUrlForAdBlock,
-                                                isUserGesture = isUserGesture,
-                                                isFromAnchorLink = isFromAnchorLink
-                                            )
-                                        if (blocked) {
-                                            parentView.post { blockedAdsCount++ }
-                                        } else {
-                                            parentView.post { parentView.loadUrl(popupUrl) }
+                                        if (!popupShown) {
+                                            val blocked = !isAllowedWebUrl(popupUrl) ||
+                                                adBlockManager.shouldBlockPopup(
+                                                    targetUrl = popupUrl,
+                                                    pageUrl = currentPageUrlForAdBlock,
+                                                    isUserGesture = isUserGesture,
+                                                    isFromAnchorLink = isFromAnchorLink
+                                                )
+                                            if (blocked) {
+                                                parentView.post { blockedAdsCount++ }
+                                                parentView.removeCallbacks(cleanupIfUnused)
+                                                cleanupIfUnused.run()
+                                                return true
+                                            }
+                                            if (isFromAnchorLink) {
+                                                parentView.post { parentView.loadUrl(popupUrl) }
+                                                parentView.removeCallbacks(cleanupIfUnused)
+                                                cleanupIfUnused.run()
+                                                return true
+                                            }
+                                            // 정상 window.open() 팝업(OAuth/로그인/동일 사이트 창): window.opener 유지
+                                            popupShown = true
+                                            childPopupPageUrl.set(popupUrl)
+                                            parentView.removeCallbacks(cleanupIfUnused)
+                                            parentView.post {
+                                                dismissPopupOverlay()
+                                                activeChildPopupWebView = childPopupView
+                                                popupOverlayUrl = popupUrl
+                                                popupOverlayWebView = childPopupView
+                                            }
+                                            return false
                                         }
-                                        parentView.removeCallbacks(cleanup)
-                                        cleanup.run()
-                                        return true
+
+                                        if (!isAllowedWebUrl(popupUrl)) return true
+                                        if (adBlockManager.shouldBlockNavigation(popupUrl, popupOverlayUrl)) {
+                                            parentView.post { blockedAdsCount++ }
+                                            return true
+                                        }
+                                        return false
+                                    }
+
+                                    override fun onPageStarted(
+                                        popupView: WebView?,
+                                        url: String?,
+                                        favicon: Bitmap?
+                                    ) {
+                                        if (!url.isNullOrBlank() && isAllowedWebUrl(url)) {
+                                            childPopupPageUrl.set(url)
+                                            popupOverlayUrl = url
+                                        }
+                                    }
+
+                                    override fun onPageFinished(popupView: WebView?, url: String?) {
+                                        if (!url.isNullOrBlank() && isAllowedWebUrl(url)) {
+                                            childPopupPageUrl.set(url)
+                                            popupOverlayUrl = url
+                                        }
                                     }
                                 }
 
-                                parentView.postDelayed(cleanup, 3000L)
-                                transport.webView = tempPopupView
+                                childPopupView.webChromeClient = object : WebChromeClient() {
+                                    override fun onCloseWindow(window: WebView?) {
+                                        parentView.post { dismissPopupOverlay() }
+                                    }
+                                }
+
+                                parentView.postDelayed(cleanupIfUnused, 4000L)
+                                transport.webView = childPopupView
                                 resultMsg.sendToTarget()
                                 return true
                             }
@@ -1068,6 +1219,7 @@ class WebProfileActivity : FragmentActivity() {
                     }
                 },
                 onRelease = { view ->
+                    dismissPopupOverlay()
                     pendingScrollSaveRunnable?.let { view.removeCallbacks(it) }
                     pendingScrollSaveRunnable = null
                     persistActiveNavigationState()
@@ -1078,6 +1230,67 @@ class WebProfileActivity : FragmentActivity() {
                     view.destroy()
                 }
             )
+            }
+        }
+
+        // 정상 window.open() 자식 팝업 오버레이 (OAuth 로그인 등 window.opener 유지)
+        popupOverlayWebView?.let { childView ->
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(AppTheme.colors.surface)
+                    .statusBarsPadding()
+                    .navigationBarsPadding()
+                    .imePadding()
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(48.dp)
+                        .padding(horizontal = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = Uri.parse(popupOverlayUrl).host.orEmpty().removePrefix("www.")
+                            .ifBlank { "팝업 창" },
+                        style = MaterialTheme.typography.titleMedium,
+                        color = AppTheme.colors.textPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
+                    )
+                    IconButton(
+                        onClick = dismissPopupOverlay,
+                        modifier = Modifier.size(34.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Close,
+                            contentDescription = "팝업 닫기",
+                            tint = AppTheme.colors.textSecondary,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
+                }
+                TossHairlineDivider()
+                AndroidView(
+                    modifier = Modifier.fillMaxSize(),
+                    factory = { ctx ->
+                        FrameLayout(ctx).apply {
+                            (childView.parent as? ViewGroup)?.removeView(childView)
+                            addView(
+                                childView,
+                                FrameLayout.LayoutParams(
+                                    ViewGroup.LayoutParams.MATCH_PARENT,
+                                    ViewGroup.LayoutParams.MATCH_PARENT
+                                )
+                            )
+                        }
+                    },
+                    onRelease = { container ->
+                        container.removeAllViews()
+                    }
+                )
+            }
         }
 
         // HTML5 동영상 전체 화면 오버레이
@@ -1233,12 +1446,69 @@ class WebProfileActivity : FragmentActivity() {
         }
     }
 
+    @SuppressLint("SetJavaScriptEnabled")
+    private fun configureChromeWebSettings(webView: WebView, desktopMode: Boolean) {
+        webView.settings.apply {
+            javaScriptEnabled = true
+            domStorageEnabled = true
+            allowContentAccess = true
+            allowFileAccess = false
+            setSupportMultipleWindows(true)
+            javaScriptCanOpenWindowsAutomatically = false
+            mediaPlaybackRequiresUserGesture = false
+            loadWithOverviewMode = true
+            useWideViewPort = true
+            setSupportZoom(true)
+            builtInZoomControls = true
+            displayZoomControls = false
+            cacheMode = WebSettings.LOAD_DEFAULT
+            safeBrowsingEnabled = true
+            mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
+        }
+        applyUserAgent(webView, desktopMode)
+    }
+
+    private fun attachDownloadListener(webView: WebView, profileKey: String) {
+        webView.setDownloadListener { url, userAgent, contentDisposition, mimeType, _ ->
+            if (!isAllowedWebUrl(url)) return@setDownloadListener
+            runCatching {
+                val guessed = URLUtil.guessFileName(url, contentDisposition, mimeType)
+                val safeFileName = WebChromeCompatHelper.sanitizeDownloadFileName(guessed, url)
+                val request = DownloadManager.Request(Uri.parse(url)).apply {
+                    if (!mimeType.isNullOrBlank()) setMimeType(mimeType)
+                    val cookies = profileManager.getCookieManager(profileKey).getCookie(url)
+                    if (!cookies.isNullOrBlank()) addRequestHeader("Cookie", cookies)
+                    if (!userAgent.isNullOrBlank()) addRequestHeader("User-Agent", userAgent)
+                    setTitle(safeFileName)
+                    setDescription("MultiClone 웹 다운로드")
+                    setNotificationVisibility(
+                        DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED
+                    )
+                    setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, safeFileName)
+                }
+                val dm = getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager
+                dm.enqueue(request)
+                Toast.makeText(
+                    this@WebProfileActivity,
+                    "다운로드를 시작합니다: $safeFileName",
+                    Toast.LENGTH_SHORT
+                ).show()
+            }.onFailure { err ->
+                Toast.makeText(
+                    this@WebProfileActivity,
+                    "다운로드 요청 실패: ${err.message}",
+                    Toast.LENGTH_SHORT
+                ).show()
+            }
+        }
+    }
+
     private fun applyUserAgent(webView: WebView, desktopMode: Boolean) {
         val defaultUa = WebSettings.getDefaultUserAgent(this)
         webView.settings.userAgentString = if (desktopMode) {
             DESKTOP_USER_AGENT
         } else {
-            defaultUa.replace("; wv)", ")")
+            WebChromeCompatHelper.buildMobileChromeUserAgent(defaultUa)
         }
     }
 

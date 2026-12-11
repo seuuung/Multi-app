@@ -37,7 +37,8 @@
             android:exported="true"
             android:hardwareAccelerated="true"
             android:launchMode="standard"
-            android:theme="@style/Theme.MultiClone">
+            android:theme="@style/Theme.MultiClone"
+            android:windowSoftInputMode="adjustResize">
             <intent-filter>
                 <action android:name="com.multiclone.app.ACTION_OPEN_WEB_PROFILE" />
                 <category android:name="android.intent.category.DEFAULT" />
