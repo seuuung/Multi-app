@@ -75,8 +75,10 @@ sequenceDiagram
 - 태그에서 `versionName`(`1.0.1`)과 결정적 `versionCode`(`major * 10000 + minor * 100 + patch`, 예: `10001`)를 자동 계산해 `-PversionName`, `-PversionCode`로 Gradle에 주입한다.
 - 빌드 전 `./gradlew testDebugUnitTest`를 선행 실행해 테스트 실패 시 릴리스를 차단한다.
 
-### 3.2 필수 GitHub Repository Secrets (서명 일관성 유지)
-Android에서 기존 설치된 앱을 덮어쓰기 업데이트하려면 모든 릴리스 APK가 동일한 키스토어로 서명되어 있어야 한다. GitHub 저장소의 **Settings → Secrets and variables → Actions**에 아래 4개 시크릿을 등록해야 한다.
+### 3.2 필수 GitHub Repository Secrets 및 로컬 서명 연결 (서명 일관성 유지)
+Android에서 기존 설치된 앱을 덮어쓰기 업데이트하려면 모든 릴리스 APK가 동일한 키스토어로 서명되어 있어야 한다.
+- **로컬 빌드**: Git에서 제외되는 `local.properties`에 `RELEASE_KEYSTORE_PATH`, `RELEASE_KEYSTORE_PASSWORD`, `RELEASE_KEY_ALIAS`, `RELEASE_KEY_PASSWORD`를 입력하면 `app/build.gradle.kts`가 환경변수 미설정 시 자동으로 읽어 `assembleRelease`에 서명한다.
+- **CI 빌드(GitHub Actions)**: GitHub 저장소의 **Settings → Secrets and variables → Actions**에 아래 4개 시크릿을 등록해야 한다.
 
 | 시크릿 이름 | 설명 |
 | --- | --- |

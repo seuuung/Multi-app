@@ -1,3 +1,5 @@
+import java.util.Properties
+
 plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.android)
@@ -5,15 +7,27 @@ plugins {
     alias(libs.plugins.ksp)
 }
 
+val localProps = Properties().apply {
+    val file = rootProject.file("local.properties")
+    if (file.exists()) {
+        file.inputStream().use { load(it) }
+    }
+}
+
+fun resolveSigningProp(key: String): String? {
+    return System.getenv(key)?.takeIf { it.isNotBlank() }
+        ?: localProps.getProperty(key)?.takeIf { it.isNotBlank() }
+}
+
 val propVersionCode = providers.gradleProperty("versionCode").orNull?.toIntOrNull() ?: 1
 val propVersionName = providers.gradleProperty("versionName").orNull?.takeIf { it.isNotBlank() } ?: "1.0.0"
 val propDefaultUpdateRepo = providers.gradleProperty("defaultUpdateRepo").orNull?.takeIf { it.isNotBlank() }
     ?: "seuuung/Multi-app"
 
-val releaseKeystorePath = System.getenv("RELEASE_KEYSTORE_PATH")
-val releaseKeystorePassword = System.getenv("RELEASE_KEYSTORE_PASSWORD")
-val releaseKeyAlias = System.getenv("RELEASE_KEY_ALIAS")
-val releaseKeyPassword = System.getenv("RELEASE_KEY_PASSWORD")
+val releaseKeystorePath = resolveSigningProp("RELEASE_KEYSTORE_PATH")
+val releaseKeystorePassword = resolveSigningProp("RELEASE_KEYSTORE_PASSWORD")
+val releaseKeyAlias = resolveSigningProp("RELEASE_KEY_ALIAS")
+val releaseKeyPassword = resolveSigningProp("RELEASE_KEY_PASSWORD")
 val hasReleaseSigning = !releaseKeystorePath.isNullOrBlank() &&
     !releaseKeystorePassword.isNullOrBlank() &&
     !releaseKeyAlias.isNullOrBlank() &&
