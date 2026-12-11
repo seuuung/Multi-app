@@ -340,6 +340,24 @@ class WebProfileActivity : FragmentActivity() {
         var webViewRef by remember { mutableStateOf<WebView?>(null) }
         var currentUrl by remember { mutableStateOf(initialUrl) }
         var blockedAdsCount by remember { mutableIntStateOf(0) }
+        val blockedAdsAtomic = remember { java.util.concurrent.atomic.AtomicInteger(0) }
+        val blockedCountSyncScheduled = remember { java.util.concurrent.atomic.AtomicBoolean(false) }
+        val recordBlockedAd: (WebView?) -> Unit = { targetView ->
+            val updated = blockedAdsAtomic.incrementAndGet()
+            if (targetView != null && blockedCountSyncScheduled.compareAndSet(false, true)) {
+                targetView.postDelayed({
+                    blockedCountSyncScheduled.set(false)
+                    blockedAdsCount = blockedAdsAtomic.get()
+                }, 250L)
+            } else if (targetView == null) {
+                blockedAdsCount = updated
+            }
+        }
+        val resetBlockedAdsCount: () -> Unit = {
+            blockedAdsAtomic.set(0)
+            blockedCountSyncScheduled.set(false)
+            blockedAdsCount = 0
+        }
         var showAdBlockSheet by remember { mutableStateOf(false) }
         var fullscreenCustomView by remember { mutableStateOf<View?>(null) }
         var fullscreenCustomViewCallback by remember {
@@ -370,8 +388,8 @@ class WebProfileActivity : FragmentActivity() {
             )
         }
         val isAdBlockActiveOnSite = adBlockState.enabled && !isSiteAllowlisted
-        var loadProgress by remember { mutableFloatStateOf(0f) }
-        var isLoading by remember { mutableStateOf(true) }
+        val loadProgressState = remember { mutableFloatStateOf(0f) }
+        val isLoadingState = remember { mutableStateOf(true) }
         var canGoBack by remember { mutableStateOf(false) }
         var canGoForward by remember { mutableStateOf(false) }
         var desktopMode by remember { mutableStateOf(profile.useDesktopMode) }
@@ -713,18 +731,10 @@ class WebProfileActivity : FragmentActivity() {
                     }
                 }
 
-                if (isLoading && loadProgress < 1f) {
-                    LinearProgressIndicator(
-                        progress = { loadProgress },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(2.5.dp),
-                        color = AppTheme.colors.accent,
-                        trackColor = Color.Transparent
-                    )
-                } else {
-                    TossHairlineDivider()
-                }
+                WebLoadingProgressBar(
+                    isLoading = { isLoadingState.value },
+                    progress = { loadProgressState.floatValue }
+                )
             }
 
             androidx.compose.runtime.key(webViewRecreationKey) {
@@ -821,6 +831,8 @@ class WebProfileActivity : FragmentActivity() {
                         }
 
                         webViewClient = object : WebViewClient() {
+                            var lastInjectedCosmeticUrl: String? = null
+
                             override fun shouldInterceptRequest(
                                 view: WebView?,
                                 request: WebResourceRequest?
@@ -832,7 +844,7 @@ class WebProfileActivity : FragmentActivity() {
                                         isMainFrame = request.isForMainFrame
                                     )
                                 ) {
-                                    view?.post { blockedAdsCount++ }
+                                    recordBlockedAd(view)
                                     return adBlockManager.createEmptyBlockedResponse()
                                 }
                                 return super.shouldInterceptRequest(view, request)
@@ -864,7 +876,7 @@ class WebProfileActivity : FragmentActivity() {
                                         pageUrl = currentPageUrlForAdBlock
                                     )
                                 ) {
-                                    view?.post { blockedAdsCount++ }
+                                    recordBlockedAd(view)
                                     return true
                                 }
                                 return false
@@ -887,8 +899,9 @@ class WebProfileActivity : FragmentActivity() {
                             }
 
                             override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
-                                isLoading = true
-                                blockedAdsCount = 0
+                                isLoadingState.value = true
+                                lastInjectedCosmeticUrl = null
+                                resetBlockedAdsCount()
                                 if (initialLoadFinished) {
                                     pendingRestoreScroll = null
                                     isAwaitingInitialScrollRestore = false
@@ -905,8 +918,11 @@ class WebProfileActivity : FragmentActivity() {
                             override fun onPageCommitVisible(view: WebView?, url: String?) {
                                 super.onPageCommitVisible(view, url)
                                 val activeUrl = url?.takeIf { isAllowedWebUrl(it) } ?: currentPageUrlForAdBlock
-                                adBlockManager.buildCosmeticScriptForPage(activeUrl)?.let { script ->
-                                    view?.evaluateJavascript(script, null)
+                                if (activeUrl != null && activeUrl != lastInjectedCosmeticUrl) {
+                                    adBlockManager.buildCosmeticScriptForPage(activeUrl)?.let { script ->
+                                        lastInjectedCosmeticUrl = activeUrl
+                                        view?.evaluateJavascript(script, null)
+                                    }
                                 }
                                 if (view != null && pendingRestoreScroll != null) {
                                     applyPendingScrollRestore(view, finalPass = false)
@@ -937,8 +953,9 @@ class WebProfileActivity : FragmentActivity() {
                             }
 
                             override fun onPageFinished(view: WebView?, url: String?) {
-                                isLoading = false
+                                isLoadingState.value = false
                                 initialLoadFinished = true
+                                blockedAdsCount = blockedAdsAtomic.get()
                                 if (!url.isNullOrBlank() && isAllowedWebUrl(url)) {
                                     currentUrl = url
                                     latestVisitedUrl = url
@@ -949,8 +966,11 @@ class WebProfileActivity : FragmentActivity() {
                                 profileManager.flushCookies(profile.profileKey)
 
                                 val activeUrl = url?.takeIf { isAllowedWebUrl(it) } ?: currentPageUrlForAdBlock
-                                adBlockManager.buildCosmeticScriptForPage(activeUrl)?.let { script ->
-                                    view?.evaluateJavascript(script, null)
+                                if (activeUrl != null && activeUrl != lastInjectedCosmeticUrl) {
+                                    adBlockManager.buildCosmeticScriptForPage(activeUrl)?.let { script ->
+                                        lastInjectedCosmeticUrl = activeUrl
+                                        view?.evaluateJavascript(script, null)
+                                    }
                                 }
 
                                 if (view != null && pendingRestoreScroll != null) {
@@ -973,7 +993,7 @@ class WebProfileActivity : FragmentActivity() {
                             }
 
                             override fun onProgressChanged(view: WebView?, newProgress: Int) {
-                                loadProgress = newProgress / 100f
+                                loadProgressState.floatValue = newProgress / 100f
                             }
 
                             override fun onCreateWindow(
@@ -1036,7 +1056,7 @@ class WebProfileActivity : FragmentActivity() {
                                         val reqUrl = request?.url?.toString() ?: return null
                                         val activePage = childPopupPageUrl.get() ?: currentPageUrlForAdBlock
                                         if (adBlockManager.shouldBlock(reqUrl, activePage, request.isForMainFrame)) {
-                                            parentView.post { blockedAdsCount++ }
+                                            recordBlockedAd(parentView)
                                             return adBlockManager.createEmptyBlockedResponse()
                                         }
                                         return super.shouldInterceptRequest(popupView, request)
@@ -1386,7 +1406,7 @@ class WebProfileActivity : FragmentActivity() {
                                 checked = !isSiteAllowlisted,
                                 onCheckedChange = { enableForSite ->
                                     adBlockManager.setSiteAllowlisted(currentHost, allowlisted = !enableForSite)
-                                    blockedAdsCount = 0
+                                    resetBlockedAdsCount()
                                     webViewRef?.reload()
                                     val msg = if (enableForSite) {
                                         "'$currentHost'에서 광고 차단을 다시 켰습니다."
@@ -1429,7 +1449,7 @@ class WebProfileActivity : FragmentActivity() {
                                 onCheckedChange = { turnOn ->
                                     if (turnOn) {
                                         adBlockManager.setEnabled(true)
-                                        blockedAdsCount = 0
+                                        resetBlockedAdsCount()
                                         webViewRef?.reload()
                                     }
                                 },
@@ -1444,6 +1464,26 @@ class WebProfileActivity : FragmentActivity() {
                     Spacer(modifier = Modifier.height(6.dp))
                 }
             }
+        }
+    }
+
+    @Composable
+    private fun WebLoadingProgressBar(
+        isLoading: () -> Boolean,
+        progress: () -> Float
+    ) {
+        val currentProgress = progress()
+        if (isLoading() && currentProgress < 1f) {
+            LinearProgressIndicator(
+                progress = { currentProgress },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(2.5.dp),
+                color = AppTheme.colors.accent,
+                trackColor = Color.Transparent
+            )
+        } else {
+            TossHairlineDivider()
         }
     }
 
@@ -1469,6 +1509,8 @@ class WebProfileActivity : FragmentActivity() {
 
     @SuppressLint("SetJavaScriptEnabled")
     private fun configureChromeWebSettings(webView: WebView, desktopMode: Boolean) {
+        webView.setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_IMPORTANT, true)
+        webView.overScrollMode = View.OVER_SCROLL_IF_CONTENT_SCROLLS
         webView.settings.apply {
             javaScriptEnabled = true
             domStorageEnabled = true
@@ -1525,17 +1567,21 @@ class WebProfileActivity : FragmentActivity() {
     }
 
     private fun applyUserAgent(webView: WebView, desktopMode: Boolean) {
-        val defaultUa = WebSettings.getDefaultUserAgent(this)
         webView.settings.userAgentString = if (desktopMode) {
             DESKTOP_USER_AGENT
         } else {
-            WebChromeCompatHelper.buildMobileChromeUserAgent(defaultUa)
+            cachedMobileChromeUserAgent ?: WebChromeCompatHelper.buildMobileChromeUserAgent(
+                WebSettings.getDefaultUserAgent(this)
+            ).also { cachedMobileChromeUserAgent = it }
         }
     }
 
     companion object {
         const val ACTION_OPEN_WEB_PROFILE = "com.multiclone.app.ACTION_OPEN_WEB_PROFILE"
         const val EXTRA_PROFILE_KEY = "extra_profile_key"
+
+        @Volatile
+        private var cachedMobileChromeUserAgent: String? = null
 
         private const val DESKTOP_USER_AGENT =
             "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"

@@ -2,7 +2,6 @@ package com.multiclone.app.engine.web.adblock
 
 import java.io.BufferedReader
 import java.io.Reader
-import java.net.URI
 
 data class ParsedFilterRules(
     val blockedDomains: Set<String>,
@@ -190,13 +189,50 @@ object AdBlockFilterParser {
     }
 
     fun extractHost(url: String?): String? {
-        val trimmed = url?.trim().orEmpty()
-        if (trimmed.isEmpty()) return null
-        val lower = trimmed.lowercase()
-        if (!lower.startsWith("http://") && !lower.startsWith("https://")) return null
-        return runCatching {
-            val uri = URI(trimmed)
-            normalizeHost(uri.host)
-        }.getOrNull()
+        if (url.isNullOrEmpty()) return null
+        val len = url.length
+        var start = 0
+        while (start < len && url[start] <= ' ') start++
+        var end = len
+        while (end > start && url[end - 1] <= ' ') end--
+        if (end - start < 8) return null
+
+        val hostStart = when {
+            url.regionMatches(start, "https://", 0, 8, ignoreCase = true) -> start + 8
+            url.regionMatches(start, "http://", 0, 7, ignoreCase = true) -> start + 7
+            else -> return null
+        }
+
+        // '/', '?', '#', ':'(포트), '@'(userinfo)까지 스캔 (URI 객체 생성·예외 비용 제거)
+        var authorityEnd = hostStart
+        var userInfoEnd = -1
+        while (authorityEnd < end) {
+            val c = url[authorityEnd]
+            if (c == '/' || c == '?' || c == '#') break
+            if (c == '@') userInfoEnd = authorityEnd
+            authorityEnd++
+        }
+
+        val effectiveHostStart = if (userInfoEnd >= 0) userInfoEnd + 1 else hostStart
+        if (effectiveHostStart >= authorityEnd) return null
+        if (url[effectiveHostStart] == '[') return null // IPv6 리터럴 제외
+
+        var hostEnd = effectiveHostStart
+        while (hostEnd < authorityEnd && url[hostEnd] != ':') {
+            hostEnd++
+        }
+        while (hostEnd > effectiveHostStart && url[hostEnd - 1] == '.') {
+            hostEnd--
+        }
+        if (hostEnd <= effectiveHostStart) return null
+
+        val rawHost = url.substring(effectiveHostStart, hostEnd).lowercase()
+        val host = if (rawHost.startsWith("www.") && rawHost.length > 4) {
+            rawHost.substring(4)
+        } else {
+            rawHost
+        }
+        if (host.isEmpty() || !host.contains('.') || host in ignoredHosts) return null
+        return host
     }
 }

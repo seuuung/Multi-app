@@ -53,6 +53,8 @@ class AdBlockManager(private val context: Context) {
     private val ioScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     private val builtInRules: ParsedFilterRules = loadBuiltInAssetRules()
+    private val prebuiltGenericCosmeticScript: String =
+        buildCosmeticInjectionScript(builtInRules.genericCosmeticSelectors.toList())
 
     @Volatile
     private var matcher: AdBlockRuleMatcher = AdBlockRuleMatcher(
@@ -181,15 +183,23 @@ class AdBlockManager(private val context: Context) {
         val currentState = _state.value
         if (!currentState.enabled) return null
         val pageHost = AdBlockFilterParser.extractHost(pageUrl) ?: return null
-        if (AdBlockRuleMatcher.matchesDomainOrParent(pageHost, currentState.allowlistedHosts)) {
+        if (currentState.allowlistedHosts.isNotEmpty() &&
+            AdBlockRuleMatcher.matchesDomainOrParent(pageHost, currentState.allowlistedHosts)
+        ) {
             return null
         }
-        val selectors = matcher.getCosmeticSelectorsForPage(
-            pageUrl = pageUrl,
-            enabled = true,
-            userAllowlistedHosts = currentState.allowlistedHosts
-        )
-        return buildCosmeticInjectionScript(selectors)
+        val currentMatcher = matcher
+        val siteSelectors = currentMatcher.getSiteOnlyCosmeticSelectors(pageHost)
+        if (siteSelectors.isEmpty()) {
+            return prebuiltGenericCosmeticScript
+        }
+        val combined = ArrayList<String>(
+            currentMatcher.genericCosmeticSelectors.size + siteSelectors.size
+        ).apply {
+            addAll(currentMatcher.genericCosmeticSelectors)
+            addAll(siteSelectors)
+        }
+        return buildCosmeticInjectionScript(combined)
     }
 
     fun createEmptyBlockedResponse(): WebResourceResponse {
@@ -402,36 +412,51 @@ class AdBlockManager(private val context: Context) {
     private fun loadCachedRemoteRulesIfExists() {
         if (!compiledRemoteFile.exists() && !compiledCosmeticFile.exists()) return
         runCatching {
-            val parsedDomains = if (compiledRemoteFile.exists()) {
-                compiledRemoteFile.bufferedReader(Charsets.UTF_8).use { reader ->
-                    AdBlockFilterParser.parse(reader, includeGenericCosmetic = false)
+            val remoteBlocked = LinkedHashSet<String>()
+            val remoteExceptions = LinkedHashSet<String>()
+            if (compiledRemoteFile.exists()) {
+                compiledRemoteFile.bufferedReader(Charsets.UTF_8).useLines { lines ->
+                    lines.forEach { line ->
+                        if (line.isEmpty()) return@forEach
+                        if (line.startsWith("@@||") && line.endsWith("^")) {
+                            val domain = line.substring(4, line.length - 1)
+                            if (domain.isNotEmpty()) remoteExceptions.add(domain)
+                        } else {
+                            remoteBlocked.add(line)
+                        }
+                    }
                 }
-            } else {
-                ParsedFilterRules(emptySet(), emptySet())
             }
-            val parsedCosmetics = if (compiledCosmeticFile.exists()) {
-                compiledCosmeticFile.bufferedReader(Charsets.UTF_8).use { reader ->
-                    AdBlockFilterParser.parse(reader, includeGenericCosmetic = false)
+
+            val remoteSiteCosmetics = LinkedHashMap<String, LinkedHashSet<String>>()
+            if (compiledCosmeticFile.exists()) {
+                compiledCosmeticFile.bufferedReader(Charsets.UTF_8).useLines { lines ->
+                    lines.forEach { line ->
+                        val sep = line.indexOf("##")
+                        if (sep <= 0 || sep + 2 >= line.length) return@forEach
+                        val domain = line.substring(0, sep)
+                        val selector = line.substring(sep + 2)
+                        remoteSiteCosmetics.getOrPut(domain) { LinkedHashSet() }.add(selector)
+                    }
                 }
-            } else {
-                ParsedFilterRules(emptySet(), emptySet())
             }
-            if (parsedDomains.blockedDomains.isNotEmpty() || parsedCosmetics.siteCosmeticSelectors.isNotEmpty()) {
+
+            if (remoteBlocked.isNotEmpty() || remoteSiteCosmetics.isNotEmpty()) {
                 val mergedBlocked = LinkedHashSet<String>(
-                    builtInRules.blockedDomains.size + parsedDomains.blockedDomains.size
+                    builtInRules.blockedDomains.size + remoteBlocked.size
                 ).apply {
                     addAll(builtInRules.blockedDomains)
-                    addAll(parsedDomains.blockedDomains)
+                    addAll(remoteBlocked)
                 }
                 val mergedExceptions = LinkedHashSet<String>(
-                    builtInRules.exceptionDomains.size + parsedDomains.exceptionDomains.size
+                    builtInRules.exceptionDomains.size + remoteExceptions.size
                 ).apply {
                     addAll(builtInRules.exceptionDomains)
-                    addAll(parsedDomains.exceptionDomains)
+                    addAll(remoteExceptions)
                 }
                 val mergedSiteCosmetics = mergeSiteCosmetics(
                     builtInRules.siteCosmeticSelectors,
-                    parsedCosmetics.siteCosmeticSelectors
+                    remoteSiteCosmetics
                 )
                 matcher = AdBlockRuleMatcher(
                     blockedDomains = mergedBlocked,
@@ -441,7 +466,7 @@ class AdBlockManager(private val context: Context) {
                 )
                 _state.update {
                     it.copy(
-                        remoteRuleCount = parsedDomains.blockedDomains.size,
+                        remoteRuleCount = remoteBlocked.size,
                         totalRuleCount = mergedBlocked.size
                     )
                 }
@@ -522,44 +547,63 @@ class AdBlockManager(private val context: Context) {
                     }
                     if (!window.__mcOverlayGuardInstalled) {
                       window.__mcOverlayGuardInstalled = true;
-                      var sweep = function() {
+                      var seen = typeof WeakSet === 'function' ? new WeakSet() : null;
+                      var inspectEl = function(el, vw, vh) {
+                        if (!el || el.nodeType !== 1 || el.id === 'mc-adblock-style') return;
+                        if (seen && seen.has(el)) return;
+                        var tag = el.tagName;
+                        if (tag !== 'DIV' && tag !== 'A' && tag !== 'SECTION' && tag !== 'ASIDE') return;
+                        if (seen) seen.add(el);
+                        if ((el.textContent || '').trim().length > 0) return;
+                        if (el.querySelector('input,textarea,button,video,img,canvas,svg,iframe')) return;
+                        var st = window.getComputedStyle(el);
+                        if (!st) return;
+                        if (st.position !== 'fixed' && st.position !== 'absolute') return;
+                        var z = parseInt(st.zIndex, 10);
+                        if (isNaN(z) || z < 900) return;
+                        var op = parseFloat(st.opacity);
+                        var bg = st.backgroundColor || '';
+                        var isTransparent = (op === 0) || (bg === 'rgba(0, 0, 0, 0)' || bg === 'transparent');
+                        if (!isTransparent) return;
+                        var rect = el.getBoundingClientRect();
+                        if (rect.width >= vw * 0.45 && rect.height >= vh * 0.45) {
+                          el.style.setProperty('display', 'none', 'important');
+                          el.style.setProperty('pointer-events', 'none', 'important');
+                        }
+                      };
+                      var sweepList = function(list) {
                         var vw = window.innerWidth || 0;
                         var vh = window.innerHeight || 0;
                         if (vw < 100 || vh < 100) return;
-                        var nodes = document.querySelectorAll('div,a,section,aside');
-                        for (var i = 0; i < nodes.length; i++) {
-                          var el = nodes[i];
-                          if (!el || el.id === 'mc-adblock-style') continue;
-                          var st = window.getComputedStyle(el);
-                          if (!st) continue;
-                          if (st.position !== 'fixed' && st.position !== 'absolute') continue;
-                          var z = parseInt(st.zIndex, 10);
-                          if (isNaN(z) || z < 900) continue;
-                          var rect = el.getBoundingClientRect();
-                          if (rect.width < vw * 0.45 || rect.height < vh * 0.45) continue;
-                          var op = parseFloat(st.opacity);
-                          var bg = st.backgroundColor || '';
-                          var isTransparent = (op === 0) || (bg === 'rgba(0, 0, 0, 0)' || bg === 'transparent');
-                          var hasInteractiveOrContent = !!el.querySelector('input,textarea,button,video,img,canvas,svg,iframe');
-                          var hasText = (el.innerText || '').trim().length > 0;
-                          if (isTransparent && !hasInteractiveOrContent && !hasText) {
-                            el.style.setProperty('display', 'none', 'important');
-                            el.style.setProperty('pointer-events', 'none', 'important');
-                          }
+                        for (var i = 0; i < list.length; i++) {
+                          inspectEl(list[i], vw, vh);
                         }
                       };
-                      sweep();
-                      var scheduled = false;
-                      var observer = new MutationObserver(function() {
-                        if (scheduled) return;
-                        scheduled = true;
-                        window.requestAnimationFrame(function() {
-                          scheduled = false;
-                          sweep();
-                        });
+                      if (document.body) {
+                        sweepList(document.body.children);
+                      }
+                      var pending = [];
+                      var timer = null;
+                      var observer = new MutationObserver(function(mutations) {
+                        for (var m = 0; m < mutations.length; m++) {
+                          var added = mutations[m].addedNodes;
+                          for (var j = 0; j < added.length; j++) {
+                            var n = added[j];
+                            if (n && n.nodeType === 1 && pending.length < 80) {
+                              pending.push(n);
+                            }
+                          }
+                        }
+                        if (pending.length === 0 || timer !== null) return;
+                        timer = window.setTimeout(function() {
+                          timer = null;
+                          var batch = pending;
+                          pending = [];
+                          sweepList(batch);
+                        }, 300);
                       });
-                      if (document.documentElement) {
-                        observer.observe(document.documentElement, { childList: true, subtree: true });
+                      if (document.body || document.documentElement) {
+                        observer.observe(document.body || document.documentElement, { childList: true, subtree: true });
                       }
                     }
                   } catch (e) {}

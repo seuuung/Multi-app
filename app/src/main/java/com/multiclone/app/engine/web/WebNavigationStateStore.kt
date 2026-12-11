@@ -46,6 +46,10 @@ class WebNavigationStateStore internal constructor(
 ) {
     constructor(context: Context) : this(SharedPrefsNavigationStorage(context.applicationContext))
 
+    private data class SavedSignature(val url: String, val scrollX: Int, val scrollY: Int)
+
+    private val lastSavedByProfile = java.util.concurrent.ConcurrentHashMap<String, SavedSignature>()
+
     fun saveState(
         profileKey: String,
         url: String?,
@@ -55,6 +59,10 @@ class WebNavigationStateStore internal constructor(
     ): Boolean {
         if (profileKey.isBlank()) return false
         val sanitized = sanitizeState(url, scrollX, scrollY, savedAtMillis) ?: return false
+        val signature = SavedSignature(sanitized.lastUrl, sanitized.scrollX, sanitized.scrollY)
+        if (lastSavedByProfile[profileKey] == signature) {
+            return true
+        }
         val json = JSONObject().apply {
             put(FIELD_URL, sanitized.lastUrl)
             put(FIELD_SCROLL_X, sanitized.scrollX)
@@ -62,6 +70,7 @@ class WebNavigationStateStore internal constructor(
             put(FIELD_SAVED_AT, sanitized.savedAtMillis)
         }
         storage.putString(storageKey(profileKey), json.toString())
+        lastSavedByProfile[profileKey] = signature
         return true
     }
 
@@ -81,6 +90,7 @@ class WebNavigationStateStore internal constructor(
 
     fun clearState(profileKey: String) {
         if (profileKey.isBlank()) return
+        lastSavedByProfile.remove(profileKey)
         storage.remove(storageKey(profileKey))
     }
 

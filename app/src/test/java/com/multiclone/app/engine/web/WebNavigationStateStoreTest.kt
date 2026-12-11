@@ -11,8 +11,10 @@ class WebNavigationStateStoreTest {
 
     private class FakeStorage : NavigationKeyValueStorage {
         private val map = mutableMapOf<String, String>()
+        var putCount: Int = 0
         override fun getString(key: String): String? = map[key]
         override fun putString(key: String, value: String) {
+            putCount++
             map[key] = value
         }
         override fun remove(key: String) {
@@ -95,5 +97,18 @@ class WebNavigationStateStoreTest {
         assertNotNull(preserved)
         assertEquals("https://example.com/articles/42", preserved!!.lastUrl)
         assertEquals(750, preserved.scrollY)
+    }
+
+    @Test
+    fun deduplicatesIdenticalConsecutiveStateWrites() {
+        val storage = FakeStorage()
+        val store = WebNavigationStateStore(storage)
+
+        assertTrue(store.saveState("mc_web_a", "https://example.com/feed", 0, 500, 1000L))
+        assertTrue(store.saveState("mc_web_a", "https://example.com/feed", 0, 500, 2000L))
+        assertEquals(1, storage.putCount)
+
+        assertTrue(store.saveState("mc_web_a", "https://example.com/feed", 0, 820, 3000L))
+        assertEquals(2, storage.putCount)
     }
 }

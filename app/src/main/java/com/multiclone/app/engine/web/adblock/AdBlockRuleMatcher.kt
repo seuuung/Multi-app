@@ -18,16 +18,18 @@ class AdBlockRuleMatcher(
         enabled: Boolean,
         userAllowlistedHosts: Set<String>
     ): Boolean {
-        if (!enabled || isMainFrame) return false
+        if (!enabled || isMainFrame || blockedDomains.isEmpty()) return false
 
         val requestHost = AdBlockFilterParser.extractHost(requestUrl) ?: return false
 
-        val pageHost = AdBlockFilterParser.extractHost(pageUrl)
-        if (pageHost != null && matchesDomainOrParent(pageHost, userAllowlistedHosts)) {
-            return false
+        if (userAllowlistedHosts.isNotEmpty() && !pageUrl.isNullOrEmpty()) {
+            val pageHost = AdBlockFilterParser.extractHost(pageUrl)
+            if (pageHost != null && matchesDomainOrParent(pageHost, userAllowlistedHosts)) {
+                return false
+            }
         }
 
-        if (matchesDomainOrParent(requestHost, exceptionDomains)) {
+        if (exceptionDomains.isNotEmpty() && matchesDomainOrParent(requestHost, exceptionDomains)) {
             return false
         }
 
@@ -101,6 +103,21 @@ class AdBlockRuleMatcher(
         return false
     }
 
+    fun getSiteOnlyCosmeticSelectors(pageHost: String): List<String> {
+        if (siteCosmeticSelectors.isEmpty()) return emptyList()
+        val result = LinkedHashSet<String>()
+        var current: String? = pageHost
+        while (!current.isNullOrEmpty()) {
+            siteCosmeticSelectors[current]?.let { result.addAll(it) }
+            val dotIndex = current.indexOf('.')
+            if (dotIndex < 0) break
+            val parent = current.substring(dotIndex + 1)
+            if (!parent.contains('.')) break
+            current = parent
+        }
+        return result.toList()
+    }
+
     /**
      * 현재 페이지에 적용할 화장(CSS) 팝업·배너 숨김 선택자 목록을 반환합니다.
      */
@@ -115,16 +132,7 @@ class AdBlockRuleMatcher(
 
         val result = LinkedHashSet<String>()
         result.addAll(genericCosmeticSelectors)
-
-        var current: String? = pageHost
-        while (!current.isNullOrEmpty()) {
-            siteCosmeticSelectors[current]?.let { result.addAll(it) }
-            val dotIndex = current.indexOf('.')
-            if (dotIndex < 0) break
-            val parent = current.substring(dotIndex + 1)
-            if (!parent.contains('.')) break
-            current = parent
-        }
+        result.addAll(getSiteOnlyCosmeticSelectors(pageHost))
         return result.toList()
     }
 

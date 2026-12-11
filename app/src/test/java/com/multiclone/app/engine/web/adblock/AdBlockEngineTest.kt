@@ -110,6 +110,8 @@ class AdBlockEngineTest {
     fun extractsAndNormalizesHostsSafely() {
         assertEquals("naver.com", AdBlockFilterParser.extractHost("https://www.naver.com/news"))
         assertEquals("m.daum.net", AdBlockFilterParser.extractHost("http://M.DAUM.NET:8080/test"))
+        assertEquals("cdn.example.com", AdBlockFilterParser.extractHost("https://cdn.example.com/a?q=[raw space]"))
+        assertNull(AdBlockFilterParser.extractHost("https://[::1]:8080/test"))
         assertNull(AdBlockFilterParser.extractHost("javascript:alert(1)"))
         assertNull(AdBlockFilterParser.extractHost("about:blank"))
     }
