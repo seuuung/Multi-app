@@ -6,7 +6,9 @@ package com.multiclone.app.engine.web.adblock
  */
 class AdBlockRuleMatcher(
     val blockedDomains: Set<String>,
-    val exceptionDomains: Set<String> = emptySet()
+    val exceptionDomains: Set<String> = emptySet(),
+    val genericCosmeticSelectors: Set<String> = emptySet(),
+    val siteCosmeticSelectors: Map<String, Set<String>> = emptyMap()
 ) {
 
     fun shouldBlockRequest(
@@ -97,6 +99,33 @@ class AdBlockRuleMatcher(
         }
 
         return false
+    }
+
+    /**
+     * 현재 페이지에 적용할 화장(CSS) 팝업·배너 숨김 선택자 목록을 반환합니다.
+     */
+    fun getCosmeticSelectorsForPage(
+        pageUrl: String?,
+        enabled: Boolean,
+        userAllowlistedHosts: Set<String>
+    ): List<String> {
+        if (!enabled) return emptyList()
+        val pageHost = AdBlockFilterParser.extractHost(pageUrl) ?: return emptyList()
+        if (matchesDomainOrParent(pageHost, userAllowlistedHosts)) return emptyList()
+
+        val result = LinkedHashSet<String>()
+        result.addAll(genericCosmeticSelectors)
+
+        var current: String? = pageHost
+        while (!current.isNullOrEmpty()) {
+            siteCosmeticSelectors[current]?.let { result.addAll(it) }
+            val dotIndex = current.indexOf('.')
+            if (dotIndex < 0) break
+            val parent = current.substring(dotIndex + 1)
+            if (!parent.contains('.')) break
+            current = parent
+        }
+        return result.toList()
     }
 
     companion object {

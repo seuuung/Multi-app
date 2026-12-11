@@ -18,6 +18,7 @@ import java.io.InputStreamReader
 import java.io.StringReader
 import java.net.HttpURLConnection
 import java.net.URL
+import org.json.JSONObject
 
 data class AdBlockUiState(
     val enabled: Boolean = true,
@@ -48,6 +49,7 @@ class AdBlockManager(private val context: Context) {
     private val prefs = context.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
     private val cacheDir = File(context.filesDir, "adblock").apply { mkdirs() }
     private val compiledRemoteFile = File(cacheDir, "compiled_remote_rules.txt")
+    private val compiledCosmeticFile = File(cacheDir, "compiled_remote_cosmetic.txt")
     private val ioScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     private val builtInRules: ParsedFilterRules = loadBuiltInAssetRules()
@@ -55,7 +57,9 @@ class AdBlockManager(private val context: Context) {
     @Volatile
     private var matcher: AdBlockRuleMatcher = AdBlockRuleMatcher(
         blockedDomains = builtInRules.blockedDomains,
-        exceptionDomains = builtInRules.exceptionDomains
+        exceptionDomains = builtInRules.exceptionDomains,
+        genericCosmeticSelectors = builtInRules.genericCosmeticSelectors,
+        siteCosmeticSelectors = builtInRules.siteCosmeticSelectors
     )
 
     private val _state = MutableStateFlow(
@@ -147,6 +151,47 @@ class AdBlockManager(private val context: Context) {
         )
     }
 
+    /**
+     * 광고 도메인 또는 타 도메인 iframe에서 띄우는 가짜 alert/confirm/beforeunload 팝업을 차단합니다.
+     */
+    fun shouldBlockJsDialog(dialogUrl: String?, pageUrl: String?): Boolean {
+        val currentState = _state.value
+        if (!currentState.enabled) return false
+        val pageHost = AdBlockFilterParser.extractHost(pageUrl)
+        if (pageHost != null &&
+            AdBlockRuleMatcher.matchesDomainOrParent(pageHost, currentState.allowlistedHosts)
+        ) {
+            return false
+        }
+        val dialogHost = AdBlockFilterParser.extractHost(dialogUrl) ?: return false
+        if (matcher.shouldBlockNavigation(dialogUrl.orEmpty(), pageUrl, true, currentState.allowlistedHosts)) {
+            return true
+        }
+        if (pageHost != null && !AdBlockRuleMatcher.isSameSiteDomain(pageHost, dialogHost)) {
+            return true
+        }
+        return false
+    }
+
+    /**
+     * 현재 페이지에 적용할 팝업·배너 CSS 숨김 및 투명 클릭재킹 오버레이 무력화 JS를 생성합니다.
+     * 광고 차단이 꺼져 있거나 예외 허용 사이트인 경우 null을 반환합니다.
+     */
+    fun buildCosmeticScriptForPage(pageUrl: String?): String? {
+        val currentState = _state.value
+        if (!currentState.enabled) return null
+        val pageHost = AdBlockFilterParser.extractHost(pageUrl) ?: return null
+        if (AdBlockRuleMatcher.matchesDomainOrParent(pageHost, currentState.allowlistedHosts)) {
+            return null
+        }
+        val selectors = matcher.getCosmeticSelectorsForPage(
+            pageUrl = pageUrl,
+            enabled = true,
+            userAllowlistedHosts = currentState.allowlistedHosts
+        )
+        return buildCosmeticInjectionScript(selectors)
+    }
+
     fun createEmptyBlockedResponse(): WebResourceResponse {
         return WebResourceResponse(
             "text/plain",
@@ -169,12 +214,18 @@ class AdBlockManager(private val context: Context) {
 
         val remoteBlocked = LinkedHashSet<String>()
         val remoteExceptions = LinkedHashSet<String>()
+        val remoteSiteCosmetics = LinkedHashMap<String, LinkedHashSet<String>>()
         val succeededSources = mutableListOf<String>()
         val failedSources = mutableListOf<String>()
 
         for (source in DEFAULT_REMOTE_SOURCES) {
             val result = runCatching {
-                downloadAndParseSource(source.url, remoteBlocked, remoteExceptions)
+                downloadAndParseSource(
+                    sourceUrl = source.url,
+                    blockedOut = remoteBlocked,
+                    exceptionsOut = remoteExceptions,
+                    siteCosmeticOut = remoteSiteCosmetics
+                )
             }
             if (result.isSuccess) {
                 succeededSources.add(source.name)
@@ -195,6 +246,8 @@ class AdBlockManager(private val context: Context) {
         }
 
         saveCompiledRemoteRules(remoteBlocked, remoteExceptions)
+        saveCompiledCosmeticRules(remoteSiteCosmetics)
+
         val mergedBlocked = LinkedHashSet<String>(builtInRules.blockedDomains.size + remoteBlocked.size).apply {
             addAll(builtInRules.blockedDomains)
             addAll(remoteBlocked)
@@ -203,9 +256,12 @@ class AdBlockManager(private val context: Context) {
             addAll(builtInRules.exceptionDomains)
             addAll(remoteExceptions)
         }
+        val mergedSiteCosmetics = mergeSiteCosmetics(builtInRules.siteCosmeticSelectors, remoteSiteCosmetics)
         matcher = AdBlockRuleMatcher(
             blockedDomains = mergedBlocked,
-            exceptionDomains = mergedExceptions
+            exceptionDomains = mergedExceptions,
+            genericCosmeticSelectors = builtInRules.genericCosmeticSelectors,
+            siteCosmeticSelectors = mergedSiteCosmetics
         )
 
         val now = System.currentTimeMillis()
@@ -238,7 +294,8 @@ class AdBlockManager(private val context: Context) {
     private fun downloadAndParseSource(
         sourceUrl: String,
         blockedOut: MutableSet<String>,
-        exceptionsOut: MutableSet<String>
+        exceptionsOut: MutableSet<String>,
+        siteCosmeticOut: MutableMap<String, LinkedHashSet<String>>
     ) {
         require(sourceUrl.startsWith("https://")) { "HTTPS 필터 주소만 허용됩니다." }
         val connection = (URL(sourceUrl).openConnection() as HttpURLConnection).apply {
@@ -258,9 +315,15 @@ class AdBlockManager(private val context: Context) {
             }
             val boundedBytes = readBoundedStream(connection.inputStream, MAX_REMOTE_LIST_BYTES)
             InputStreamReader(ByteArrayInputStream(boundedBytes), Charsets.UTF_8).use { reader ->
-                val parsed = AdBlockFilterParser.parse(reader)
+                val parsed = AdBlockFilterParser.parse(reader, includeGenericCosmetic = false)
                 blockedOut.addAll(parsed.blockedDomains)
                 exceptionsOut.addAll(parsed.exceptionDomains)
+                parsed.siteCosmeticSelectors.forEach { (domain, selectors) ->
+                    val bucket = siteCosmeticOut.getOrPut(domain) { LinkedHashSet() }
+                    selectors.forEach { sel ->
+                        if (bucket.size < 100) bucket.add(sel)
+                    }
+                }
             }
         } finally {
             connection.disconnect()
@@ -305,49 +368,109 @@ class AdBlockManager(private val context: Context) {
         tempFile.renameTo(compiledRemoteFile)
     }
 
+    private fun saveCompiledCosmeticRules(siteCosmetics: Map<String, Set<String>>) {
+        val tempFile = File(cacheDir, "compiled_remote_cosmetic.tmp")
+        tempFile.bufferedWriter(Charsets.UTF_8).use { writer ->
+            siteCosmetics.forEach { (domain, selectors) ->
+                selectors.forEach { selector ->
+                    writer.write(domain)
+                    writer.write("##")
+                    writer.write(selector)
+                    writer.newLine()
+                }
+            }
+        }
+        if (compiledCosmeticFile.exists()) {
+            compiledCosmeticFile.delete()
+        }
+        tempFile.renameTo(compiledCosmeticFile)
+    }
+
+    private fun mergeSiteCosmetics(
+        base: Map<String, Set<String>>,
+        extra: Map<String, Set<String>>
+    ): Map<String, Set<String>> {
+        val merged = LinkedHashMap<String, LinkedHashSet<String>>()
+        base.forEach { (k, v) -> merged.getOrPut(k) { LinkedHashSet() }.addAll(v) }
+        extra.forEach { (k, v) -> merged.getOrPut(k) { LinkedHashSet() }.addAll(v) }
+        return merged
+    }
+
     private fun loadCachedRemoteRulesIfExists() {
-        if (!compiledRemoteFile.exists()) return
+        if (!compiledRemoteFile.exists() && !compiledCosmeticFile.exists()) return
         runCatching {
-            compiledRemoteFile.bufferedReader(Charsets.UTF_8).use { reader ->
-                val parsed = AdBlockFilterParser.parse(reader)
-                if (parsed.blockedDomains.isNotEmpty()) {
-                    val mergedBlocked = LinkedHashSet<String>(
-                        builtInRules.blockedDomains.size + parsed.blockedDomains.size
-                    ).apply {
-                        addAll(builtInRules.blockedDomains)
-                        addAll(parsed.blockedDomains)
-                    }
-                    val mergedExceptions = LinkedHashSet<String>(
-                        builtInRules.exceptionDomains.size + parsed.exceptionDomains.size
-                    ).apply {
-                        addAll(builtInRules.exceptionDomains)
-                        addAll(parsed.exceptionDomains)
-                    }
-                    matcher = AdBlockRuleMatcher(
-                        blockedDomains = mergedBlocked,
-                        exceptionDomains = mergedExceptions
+            val parsedDomains = if (compiledRemoteFile.exists()) {
+                compiledRemoteFile.bufferedReader(Charsets.UTF_8).use { reader ->
+                    AdBlockFilterParser.parse(reader, includeGenericCosmetic = false)
+                }
+            } else {
+                ParsedFilterRules(emptySet(), emptySet())
+            }
+            val parsedCosmetics = if (compiledCosmeticFile.exists()) {
+                compiledCosmeticFile.bufferedReader(Charsets.UTF_8).use { reader ->
+                    AdBlockFilterParser.parse(reader, includeGenericCosmetic = false)
+                }
+            } else {
+                ParsedFilterRules(emptySet(), emptySet())
+            }
+            if (parsedDomains.blockedDomains.isNotEmpty() || parsedCosmetics.siteCosmeticSelectors.isNotEmpty()) {
+                val mergedBlocked = LinkedHashSet<String>(
+                    builtInRules.blockedDomains.size + parsedDomains.blockedDomains.size
+                ).apply {
+                    addAll(builtInRules.blockedDomains)
+                    addAll(parsedDomains.blockedDomains)
+                }
+                val mergedExceptions = LinkedHashSet<String>(
+                    builtInRules.exceptionDomains.size + parsedDomains.exceptionDomains.size
+                ).apply {
+                    addAll(builtInRules.exceptionDomains)
+                    addAll(parsedDomains.exceptionDomains)
+                }
+                val mergedSiteCosmetics = mergeSiteCosmetics(
+                    builtInRules.siteCosmeticSelectors,
+                    parsedCosmetics.siteCosmeticSelectors
+                )
+                matcher = AdBlockRuleMatcher(
+                    blockedDomains = mergedBlocked,
+                    exceptionDomains = mergedExceptions,
+                    genericCosmeticSelectors = builtInRules.genericCosmeticSelectors,
+                    siteCosmeticSelectors = mergedSiteCosmetics
+                )
+                _state.update {
+                    it.copy(
+                        remoteRuleCount = parsedDomains.blockedDomains.size,
+                        totalRuleCount = mergedBlocked.size
                     )
-                    _state.update {
-                        it.copy(
-                            remoteRuleCount = parsed.blockedDomains.size,
-                            totalRuleCount = mergedBlocked.size
-                        )
-                    }
                 }
             }
         }
     }
 
     private fun loadBuiltInAssetRules(): ParsedFilterRules {
-        return runCatching {
+        val domainRules = runCatching {
             context.assets.open(DEFAULT_ASSET_FILE).use { input ->
                 InputStreamReader(input, Charsets.UTF_8).use { reader ->
-                    AdBlockFilterParser.parse(reader)
+                    AdBlockFilterParser.parse(reader, includeGenericCosmetic = false)
                 }
             }
         }.getOrElse {
             AdBlockFilterParser.parse(StringReader(""))
         }
+        val cosmeticRules = runCatching {
+            context.assets.open(DEFAULT_COSMETIC_ASSET_FILE).use { input ->
+                InputStreamReader(input, Charsets.UTF_8).use { reader ->
+                    AdBlockFilterParser.parse(reader, includeGenericCosmetic = true)
+                }
+            }
+        }.getOrElse {
+            ParsedFilterRules(emptySet(), emptySet())
+        }
+        return ParsedFilterRules(
+            blockedDomains = domainRules.blockedDomains,
+            exceptionDomains = domainRules.exceptionDomains,
+            genericCosmeticSelectors = cosmeticRules.genericCosmeticSelectors,
+            siteCosmeticSelectors = cosmeticRules.siteCosmeticSelectors
+        )
     }
 
     private fun readAllowlistedHosts(): Set<String> {
@@ -366,7 +489,80 @@ class AdBlockManager(private val context: Context) {
         private const val KEY_ALLOWLISTED_HOSTS = "adblock_allowlisted_hosts"
         private const val KEY_LAST_UPDATED_MILLIS = "adblock_last_updated_millis"
         private const val DEFAULT_ASSET_FILE = "adblock_default_domains.txt"
+        private const val DEFAULT_COSMETIC_ASSET_FILE = "adblock_default_cosmetic.txt"
         private const val MAX_REMOTE_LIST_BYTES = 15 * 1024 * 1024
+
+        fun buildCosmeticInjectionScript(selectors: List<String>): String {
+            val safeCss = selectors
+                .asSequence()
+                .filter { AdBlockFilterParser.isSafeCssSelector(it) }
+                .distinct()
+                .chunked(40)
+                .joinToString("\n") { chunk ->
+                    "${chunk.joinToString(",")}{display:none!important;visibility:hidden!important;pointer-events:none!important;}"
+                }
+            val quotedCss = JSONObject.quote(safeCss)
+            return """
+                (function(){
+                  try {
+                    var css = $quotedCss;
+                    if (css) {
+                      var style = document.getElementById('mc-adblock-style');
+                      if (!style) {
+                        style = document.createElement('style');
+                        style.id = 'mc-adblock-style';
+                        (document.head || document.documentElement).appendChild(style);
+                      }
+                      if (style.textContent !== css) {
+                        style.textContent = css;
+                      }
+                    }
+                    if (!window.__mcOverlayGuardInstalled) {
+                      window.__mcOverlayGuardInstalled = true;
+                      var sweep = function() {
+                        var vw = window.innerWidth || 0;
+                        var vh = window.innerHeight || 0;
+                        if (vw < 100 || vh < 100) return;
+                        var nodes = document.querySelectorAll('div,a,section,aside');
+                        for (var i = 0; i < nodes.length; i++) {
+                          var el = nodes[i];
+                          if (!el || el.id === 'mc-adblock-style') continue;
+                          var st = window.getComputedStyle(el);
+                          if (!st) continue;
+                          if (st.position !== 'fixed' && st.position !== 'absolute') continue;
+                          var z = parseInt(st.zIndex, 10);
+                          if (isNaN(z) || z < 900) continue;
+                          var rect = el.getBoundingClientRect();
+                          if (rect.width < vw * 0.45 || rect.height < vh * 0.45) continue;
+                          var op = parseFloat(st.opacity);
+                          var bg = st.backgroundColor || '';
+                          var isTransparent = (op === 0) || (bg === 'rgba(0, 0, 0, 0)' || bg === 'transparent');
+                          var hasInteractiveOrContent = !!el.querySelector('input,textarea,button,video,img,canvas,svg');
+                          var hasText = (el.innerText || '').trim().length > 0;
+                          if (isTransparent && !hasInteractiveOrContent && !hasText) {
+                            el.style.setProperty('display', 'none', 'important');
+                            el.style.setProperty('pointer-events', 'none', 'important');
+                          }
+                        }
+                      };
+                      sweep();
+                      var scheduled = false;
+                      var observer = new MutationObserver(function() {
+                        if (scheduled) return;
+                        scheduled = true;
+                        window.requestAnimationFrame(function() {
+                          scheduled = false;
+                          sweep();
+                        });
+                      });
+                      if (document.documentElement) {
+                        observer.observe(document.documentElement, { childList: true, subtree: true });
+                      }
+                    }
+                  } catch (e) {}
+                })();
+            """.trimIndent()
+        }
 
         private val DEFAULT_REMOTE_SOURCES = listOf(
             RemoteFilterSource(

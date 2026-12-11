@@ -189,4 +189,56 @@ class AdBlockEngineTest {
             )
         )
     }
+
+    @Test
+    fun parsesSafeCosmeticPopupSelectorsAndRespectsAllowlist() {
+        val sample = """
+            ##.ad-popup
+            news.example.com##body > .layer_popup
+            a.co.kr,b.co.kr###floating-ad
+            ~excluded.com##.ignored
+            news.example.com##+js(abort-on-property-read)
+            news.example.com##div:has-text(광고)
+            news.example.com##.bad{color:red}
+            news.example.com#@#.allowed-banner
+        """.trimIndent()
+
+        val parsed = AdBlockFilterParser.parse(StringReader(sample), includeGenericCosmetic = true)
+        assertTrue(".ad-popup" in parsed.genericCosmeticSelectors)
+        assertTrue("body > .layer_popup" in parsed.siteCosmeticSelectors["news.example.com"].orEmpty())
+        assertTrue("#floating-ad" in parsed.siteCosmeticSelectors["a.co.kr"].orEmpty())
+        assertTrue("#floating-ad" in parsed.siteCosmeticSelectors["b.co.kr"].orEmpty())
+
+        // 위험/비표준/부정/예외 화장 규칙은 제외
+        assertFalse(parsed.siteCosmeticSelectors["news.example.com"].orEmpty().any { it.contains("+js") })
+        assertFalse(parsed.siteCosmeticSelectors["news.example.com"].orEmpty().any { it.contains(":has-text") })
+        assertFalse(parsed.siteCosmeticSelectors["news.example.com"].orEmpty().any { it.contains("{") })
+
+        val matcher = AdBlockRuleMatcher(
+            blockedDomains = emptySet(),
+            genericCosmeticSelectors = parsed.genericCosmeticSelectors,
+            siteCosmeticSelectors = parsed.siteCosmeticSelectors
+        )
+
+        val selectors = matcher.getCosmeticSelectorsForPage(
+            pageUrl = "https://m.news.example.com/article/1",
+            enabled = true,
+            userAllowlistedHosts = emptySet()
+        )
+        assertTrue(".ad-popup" in selectors)
+        assertTrue("body > .layer_popup" in selectors)
+
+        // 예외 허용 사이트에서는 화장 필터를 적용하지 않음
+        assertTrue(
+            matcher.getCosmeticSelectorsForPage(
+                pageUrl = "https://m.news.example.com/article/1",
+                enabled = true,
+                userAllowlistedHosts = setOf("example.com")
+            ).isEmpty()
+        )
+
+        val script = AdBlockManager.buildCosmeticInjectionScript(selectors)
+        assertTrue(script.contains("mc-adblock-style"))
+        assertTrue(script.contains("mcOverlayGuardInstalled"))
+    }
 }

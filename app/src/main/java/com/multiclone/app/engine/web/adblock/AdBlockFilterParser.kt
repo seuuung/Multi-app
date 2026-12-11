@@ -6,7 +6,9 @@ import java.net.URI
 
 data class ParsedFilterRules(
     val blockedDomains: Set<String>,
-    val exceptionDomains: Set<String>
+    val exceptionDomains: Set<String>,
+    val genericCosmeticSelectors: Set<String> = emptySet(),
+    val siteCosmeticSelectors: Map<String, Set<String>> = emptyMap()
 )
 
 /**
@@ -31,36 +33,72 @@ object AdBlockFilterParser {
         "127.0.0.1"
     )
 
-    fun parse(reader: Reader): ParsedFilterRules {
+    fun parse(reader: Reader, includeGenericCosmetic: Boolean = false): ParsedFilterRules {
         val blocked = LinkedHashSet<String>()
         val exceptions = LinkedHashSet<String>()
+        val genericCosmetics = LinkedHashSet<String>()
+        val siteCosmetics = LinkedHashMap<String, LinkedHashSet<String>>()
 
         BufferedReader(reader).useLines { lines ->
             lines.forEach { rawLine ->
-                parseLine(rawLine, blocked, exceptions)
+                parseLine(
+                    rawLine = rawLine,
+                    blockedOut = blocked,
+                    exceptionsOut = exceptions,
+                    genericCosmeticOut = if (includeGenericCosmetic) genericCosmetics else null,
+                    siteCosmeticOut = siteCosmetics
+                )
             }
         }
         return ParsedFilterRules(
             blockedDomains = blocked,
-            exceptionDomains = exceptions
+            exceptionDomains = exceptions,
+            genericCosmeticSelectors = genericCosmetics,
+            siteCosmeticSelectors = siteCosmetics
         )
     }
 
     fun parseLine(
         rawLine: String,
         blockedOut: MutableSet<String>,
-        exceptionsOut: MutableSet<String>
+        exceptionsOut: MutableSet<String>,
+        genericCosmeticOut: MutableSet<String>? = null,
+        siteCosmeticOut: MutableMap<String, LinkedHashSet<String>>? = null
     ) {
         val trimmed = rawLine.trim()
         if (trimmed.isEmpty()) return
-        if (trimmed.startsWith("!") || trimmed.startsWith("#") || trimmed.startsWith("[")) return
+        if (trimmed.startsWith("!") || trimmed.startsWith("[")) return
 
-        // 화장(CSS) 필터나 정규식 필터는 도메인 차단 목록에서 제외
-        if (trimmed.contains("##") || trimmed.contains("#@#") || trimmed.contains("#?#") ||
-            trimmed.startsWith("/")
-        ) {
+        // 화장(CSS) 필터 파싱: ##selector 또는 domain1.com,domain2.com##selector
+        val cosmeticIdx = trimmed.indexOf("##")
+        if (cosmeticIdx >= 0) {
+            // 예외 화장 규칙(#@#), 확장 문법(#?#, #$#, ##+js)은 제외
+            if (trimmed.contains("#@#") || trimmed.contains("#?#") || trimmed.contains("#$#")) {
+                return
+            }
+            val domainsPart = trimmed.substring(0, cosmeticIdx).trim()
+            val selector = trimmed.substring(cosmeticIdx + 2).trim()
+            if (!isSafeCssSelector(selector)) return
+
+            if (domainsPart.isEmpty()) {
+                genericCosmeticOut?.add(selector)
+            } else if (siteCosmeticOut != null) {
+                // 부정 도메인(~example.com)이 섞인 복합 규칙은 오탐 방지를 위해 건너뜀
+                val rawDomains = domainsPart.split(',')
+                if (rawDomains.any { it.trim().startsWith("~") }) return
+                for (rawDomain in rawDomains) {
+                    val normalized = normalizeHost(rawDomain) ?: continue
+                    val bucket = siteCosmeticOut.getOrPut(normalized) { LinkedHashSet() }
+                    if (bucket.size < MAX_COSMETIC_SELECTORS_PER_DOMAIN) {
+                        bucket.add(selector)
+                    }
+                }
+            }
             return
         }
+
+        if (trimmed.startsWith("#") || trimmed.startsWith("/")) return
+        if (trimmed.contains("#@#") || trimmed.contains("#?#") || trimmed.contains("#$#")) return
 
         // Adblock 예외 규칙: @@||example.com^ 또는 @@||example.com^$...
         if (trimmed.startsWith("@@||")) {
@@ -120,6 +158,26 @@ object AdBlockFilterParser {
         }
 
         return normalizeHost(candidate)
+    }
+
+    private const val MAX_COSMETIC_SELECTORS_PER_DOMAIN = 100
+
+    fun isSafeCssSelector(selector: String): Boolean {
+        val trimmed = selector.trim()
+        if (trimmed.isEmpty() || trimmed.length > 180) return false
+        if (trimmed.startsWith("+js(") || trimmed.startsWith("^")) return false
+
+        // CSS 구문 탈출·스크립트 주입·비표준 확장 문법 차단 (자식 결합자 '>'는 허용)
+        val forbiddenTokens = arrayOf(
+            "{", "}", ";", "<", "\\", "@import", "url(", "expression(",
+            ":has-text(", ":-abp-", ":xpath(", ":style(", ":remove(",
+            ":upward(", ":matches-css(", ":matches-path(", ":min-text-length("
+        )
+        val lower = trimmed.lowercase()
+        for (token in forbiddenTokens) {
+            if (lower.contains(token)) return false
+        }
+        return true
     }
 
     fun normalizeHost(raw: String?): String? {

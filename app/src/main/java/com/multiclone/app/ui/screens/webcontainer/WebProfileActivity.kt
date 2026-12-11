@@ -12,6 +12,7 @@ import android.os.Message
 import android.view.View
 import android.view.ViewGroup
 import android.webkit.CookieManager
+import android.webkit.JsResult
 import android.webkit.PermissionRequest
 import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
@@ -834,6 +835,10 @@ class WebProfileActivity : FragmentActivity() {
 
                             override fun onPageCommitVisible(view: WebView?, url: String?) {
                                 super.onPageCommitVisible(view, url)
+                                val activeUrl = url?.takeIf { isAllowedWebUrl(it) } ?: currentPageUrlForAdBlock
+                                adBlockManager.buildCosmeticScriptForPage(activeUrl)?.let { script ->
+                                    view?.evaluateJavascript(script, null)
+                                }
                                 if (view != null && pendingRestoreScroll != null) {
                                     applyPendingScrollRestore(view, finalPass = false)
                                 }
@@ -872,6 +877,11 @@ class WebProfileActivity : FragmentActivity() {
                                 }
                                 canGoBack = view?.canGoBack() == true
                                 canGoForward = view?.canGoForward() == true
+
+                                val activeUrl = url?.takeIf { isAllowedWebUrl(it) } ?: currentPageUrlForAdBlock
+                                adBlockManager.buildCosmeticScriptForPage(activeUrl)?.let { script ->
+                                    view?.evaluateJavascript(script, null)
+                                }
 
                                 if (view != null && pendingRestoreScroll != null) {
                                     applyPendingScrollRestore(view, finalPass = true)
@@ -985,6 +995,48 @@ class WebProfileActivity : FragmentActivity() {
                                 } else {
                                     req.deny()
                                 }
+                            }
+
+                            override fun onJsAlert(
+                                view: WebView?,
+                                url: String?,
+                                message: String?,
+                                result: JsResult?
+                            ): Boolean {
+                                if (adBlockManager.shouldBlockJsDialog(url, currentPageUrlForAdBlock)) {
+                                    result?.cancel()
+                                    view?.post { blockedAdsCount++ }
+                                    return true
+                                }
+                                return super.onJsAlert(view, url, message, result)
+                            }
+
+                            override fun onJsConfirm(
+                                view: WebView?,
+                                url: String?,
+                                message: String?,
+                                result: JsResult?
+                            ): Boolean {
+                                if (adBlockManager.shouldBlockJsDialog(url, currentPageUrlForAdBlock)) {
+                                    result?.cancel()
+                                    view?.post { blockedAdsCount++ }
+                                    return true
+                                }
+                                return super.onJsConfirm(view, url, message, result)
+                            }
+
+                            override fun onJsBeforeUnload(
+                                view: WebView?,
+                                url: String?,
+                                message: String?,
+                                result: JsResult?
+                            ): Boolean {
+                                if (adBlockManager.shouldBlockJsDialog(url, currentPageUrlForAdBlock)) {
+                                    result?.confirm()
+                                    view?.post { blockedAdsCount++ }
+                                    return true
+                                }
+                                return super.onJsBeforeUnload(view, url, message, result)
                             }
 
                             override fun onShowFileChooser(
