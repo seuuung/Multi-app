@@ -372,6 +372,7 @@ private fun MultiCloneRoot(
     val privacyPreferences by viewModel.privacyPreferences.collectAsStateWithLifecycle()
     val isHiddenVaultUnlocked by viewModel.isHiddenVaultUnlocked.collectAsStateWithLifecycle()
     val adBlockState by viewModel.adBlockState.collectAsStateWithLifecycle()
+    val networkPrivacyState by viewModel.networkPrivacyState.collectAsStateWithLifecycle()
 
     val visibleWebProfiles = remember(webProfiles) { webProfiles.filterNot { it.isHidden } }
     val hiddenWebProfiles = remember(webProfiles) { webProfiles.filter { it.isHidden } }
@@ -480,6 +481,7 @@ private fun MultiCloneRoot(
                     updateState = updateState,
                     privacyPreferences = privacyPreferences,
                     adBlockState = adBlockState,
+                    networkPrivacyState = networkPrivacyState,
                     onOpenInstallPermissionSettings = onOpenInstallPermissionSettings,
                     onCheckForUpdates = { viewModel.checkForUpdates(silentIfUpToDateOrError = false) },
                     onOpenUpdateDialog = viewModel::openUpdateDialog,
@@ -492,6 +494,9 @@ private fun MultiCloneRoot(
                     onToggleAdBlock = viewModel::setAdBlockEnabled,
                     onUpdateAdBlockFilters = viewModel::updateAdBlockFilters,
                     onRemoveAdBlockAllowlistHost = viewModel::removeAdBlockAllowlistedHost,
+                    onToggleNetworkPrivacy = viewModel::setNetworkPrivacyEnabled,
+                    onSaveNetworkPrivacyConfig = viewModel::saveNetworkPrivacyConfig,
+                    onClearNetworkPrivacyLogs = viewModel::clearNetworkPrivacyDebugLogs,
                     onRegenerateSigningKey = viewModel::regenerateSigningKey,
                     onClearWorkCache = viewModel::clearWorkCache,
                     onRefresh = viewModel::refreshSettings

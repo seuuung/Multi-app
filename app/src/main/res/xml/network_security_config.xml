@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<network-security-config>
+    <!-- 외부 모든 도메인은 평문 HTTP 차단 유지 -->
+    <base-config cleartextTrafficPermitted="false" />
+    <!-- 로컬 루프백(127.0.0.1) HTTP CONNECT 프록시 홉만 한정 허용 -->
+    <domain-config cleartextTrafficPermitted="true">
+        <domain includeSubdomains="false">127.0.0.1</domain>
+    </domain-config>
+</network-security-config>

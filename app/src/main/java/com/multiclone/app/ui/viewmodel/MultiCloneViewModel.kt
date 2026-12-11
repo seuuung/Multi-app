@@ -22,6 +22,8 @@ import com.multiclone.app.domain.model.WorkProfileUiState
 import com.multiclone.app.engine.apk.InstallEvent
 import com.multiclone.app.engine.apk.InstallEventBus
 import com.multiclone.app.engine.security.PrivacyPreferences
+import com.multiclone.app.engine.network.NetworkPrivacyConfig
+import com.multiclone.app.engine.network.NetworkPrivacyUiState
 import com.multiclone.app.engine.update.UpdateCheckResult
 import com.multiclone.app.engine.web.adblock.AdBlockUiState
 import kotlinx.coroutines.Dispatchers
@@ -118,6 +120,7 @@ class MultiCloneViewModel(
     val isAppUnlocked: StateFlow<Boolean> = container.appLockSessionTracker.isUnlocked
     val isHiddenVaultUnlocked: StateFlow<Boolean> = container.hiddenVaultSessionTracker.isUnlocked
     val adBlockState: StateFlow<AdBlockUiState> = container.adBlockManager.state
+    val networkPrivacyState: StateFlow<NetworkPrivacyUiState> = container.networkPrivacyController.uiState
 
     private val _toastMessages = MutableSharedFlow<String>(extraBufferCapacity = 8)
     val toastMessages: SharedFlow<String> = _toastMessages.asSharedFlow()
@@ -904,6 +907,36 @@ class MultiCloneViewModel(
     fun removeAdBlockAllowlistedHost(host: String) {
         container.adBlockManager.removeAllowlistedHost(host)
         _toastMessages.tryEmit("'$host' 사이트 예외를 해제했습니다.")
+    }
+
+    fun setNetworkPrivacyEnabled(enabled: Boolean) {
+        container.networkPrivacyController.updateAndApply({ it.copy(enabled = enabled) })
+        val state = container.networkPrivacyController.uiState.value
+        val msg = state.lastError ?: if (enabled) {
+            "네트워크 프라이버시 모드를 켰습니다."
+        } else {
+            "네트워크 프라이버시 모드를 껐습니다. (직접 연결)"
+        }
+        _toastMessages.tryEmit(msg)
+    }
+
+    fun saveNetworkPrivacyConfig(
+        updatedConfig: NetworkPrivacyConfig,
+        newRemotePassword: String? = null,
+        clearRemotePassword: Boolean = false
+    ) {
+        container.networkPrivacyController.updateAndApply(
+            transform = { updatedConfig },
+            newRemotePassword = newRemotePassword,
+            clearRemotePassword = clearRemotePassword
+        )
+        val err = container.networkPrivacyController.uiState.value.lastError
+        _toastMessages.tryEmit(err ?: "네트워크 프라이버시 설정을 저장했습니다.")
+    }
+
+    fun clearNetworkPrivacyDebugLogs() {
+        container.networkPrivacyController.clearDebugLogs()
+        _toastMessages.tryEmit("네트워크 디버그 로그를 비웠습니다.")
     }
 
     class Factory(private val container: AppContainer) : ViewModelProvider.Factory {

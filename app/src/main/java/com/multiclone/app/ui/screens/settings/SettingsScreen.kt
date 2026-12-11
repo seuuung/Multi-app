@@ -15,7 +15,9 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -45,6 +47,11 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.multiclone.app.domain.model.UpdateStatus
 import com.multiclone.app.domain.model.UpdateUiState
+import com.multiclone.app.engine.network.NetworkPrivacyConfig
+import com.multiclone.app.engine.network.NetworkPrivacyMode
+import com.multiclone.app.engine.network.NetworkPrivacyUiState
+import com.multiclone.app.engine.network.RemoteProxyType
+import com.multiclone.app.engine.network.TlsSplitStrategy
 import com.multiclone.app.engine.security.PrivacyPreferences
 import com.multiclone.app.engine.web.adblock.AdBlockUiState
 import java.text.SimpleDateFormat
@@ -53,6 +60,7 @@ import java.util.Locale
 import com.multiclone.app.ui.components.AppleChevron
 import com.multiclone.app.ui.components.AppleGroupedSurface
 import com.multiclone.app.ui.components.AppleLargeHeader
+import com.multiclone.app.ui.components.AppleSegmentedControl
 import com.multiclone.app.ui.components.AppleSheetHandle
 import com.multiclone.app.ui.components.TossHairlineDivider
 import com.multiclone.app.ui.components.TossPrimaryButton
@@ -70,6 +78,7 @@ fun SettingsScreen(
     updateState: UpdateUiState,
     privacyPreferences: PrivacyPreferences,
     adBlockState: AdBlockUiState,
+    networkPrivacyState: NetworkPrivacyUiState,
     onOpenInstallPermissionSettings: () -> Unit,
     onCheckForUpdates: () -> Unit,
     onOpenUpdateDialog: () -> Unit,
@@ -82,6 +91,9 @@ fun SettingsScreen(
     onToggleAdBlock: (Boolean) -> Unit,
     onUpdateAdBlockFilters: () -> Unit,
     onRemoveAdBlockAllowlistHost: (String) -> Unit,
+    onToggleNetworkPrivacy: (Boolean) -> Unit,
+    onSaveNetworkPrivacyConfig: (NetworkPrivacyConfig, String?, Boolean) -> Unit,
+    onClearNetworkPrivacyLogs: () -> Unit,
     onRegenerateSigningKey: () -> Unit,
     onClearWorkCache: () -> Unit,
     onRefresh: () -> Unit
@@ -89,6 +101,8 @@ fun SettingsScreen(
     var showGitHubConfigSheet by remember { mutableStateOf(false) }
     var showSigningKeySheet by remember { mutableStateOf(false) }
     var showAdBlockAllowlistSheet by remember { mutableStateOf(false) }
+    var showNetworkPrivacyConfigSheet by remember { mutableStateOf(false) }
+    var showNetworkDebugLogSheet by remember { mutableStateOf(false) }
     var repoSlugInput by remember { mutableStateOf(updateState.repoSlug) }
     var tokenInput by remember { mutableStateOf("") }
 
@@ -390,7 +404,76 @@ fun SettingsScreen(
             }
         }
 
-        // 섹션 4: 프라이버시 · 보안 및 저장 공간
+        // 섹션 4: 네트워크 프라이버시 (DoH · TLS SNI 분할 · 선택적 원격 프록시)
+        item {
+            Column(modifier = Modifier.padding(horizontal = 20.dp)) {
+                Text(
+                    text = "네트워크 프라이버시",
+                    style = MaterialTheme.typography.titleLarge,
+                    color = AppTheme.colors.textPrimary,
+                    modifier = Modifier.padding(horizontal = 4.dp)
+                )
+                Spacer(modifier = Modifier.height(10.dp))
+
+                val npConfig = networkPrivacyState.config
+                val modeSummary = when (npConfig.mode) {
+                    NetworkPrivacyMode.DOH_SPLIT -> {
+                        val splitText = if (npConfig.splitStrategy == TlsSplitStrategy.TLS_RECORD) {
+                            "TLS 레코드 분할"
+                        } else {
+                            "TCP SNI 분할"
+                        }
+                        "DoH + $splitText"
+                    }
+                    NetworkPrivacyMode.REMOTE_PROXY -> {
+                        val typeText = if (npConfig.remoteProxyType == RemoteProxyType.SOCKS5) "SOCKS5" else "HTTP"
+                        if (npConfig.remoteProxyHost.isNotBlank()) {
+                            "$typeText · ${npConfig.remoteProxyHost}:${npConfig.remoteProxyPort}"
+                        } else {
+                            "$typeText 원격 프록시 미설정"
+                        }
+                    }
+                    NetworkPrivacyMode.OFF -> "직접 연결"
+                }
+
+                AppleGroupedSurface {
+                    SettingsSwitchRow(
+                        title = "암호화 DNS · 연결 보호 모드",
+                        subtitle = networkPrivacyState.lastError ?: networkPrivacyState.statusMessage,
+                        checked = npConfig.enabled,
+                        onCheckedChange = onToggleNetworkPrivacy
+                    )
+                    TossHairlineDivider(startIndent = 20.dp)
+                    SettingsListRow(
+                        title = "연결 방식 및 서버 설정",
+                        subtitle = modeSummary,
+                        trailingValue = if (networkPrivacyState.isProxyOverrideSupported) "설정" else "미지원",
+                        trailingColor = if (networkPrivacyState.isProxyOverrideSupported) {
+                            AppTheme.colors.accent
+                        } else {
+                            AppTheme.colors.danger
+                        },
+                        showChevron = true,
+                        onClick = { showNetworkPrivacyConfigSheet = true }
+                    )
+                    TossHairlineDivider(startIndent = 20.dp)
+                    SettingsListRow(
+                        title = "연결 디버그 로그",
+                        subtitle = if (npConfig.debugLoggingEnabled) {
+                            "적용 모드·해석 IP·분할 여부 기록 중"
+                        } else {
+                            "디버그 로깅 꺼짐 (설정에서 켤 수 있어요)"
+                        },
+                        trailingValue = "${networkPrivacyState.debugLogs.size}건",
+                        trailingColor = AppTheme.colors.textSecondary,
+                        showChevron = true,
+                        onClick = { showNetworkDebugLogSheet = true }
+                    )
+                }
+            }
+        }
+
+        // 섹션 5: 프라이버시 · 보안 및 저장 공간
         item {
             Column(modifier = Modifier.padding(horizontal = 20.dp)) {
                 Text(
@@ -507,6 +590,286 @@ fun SettingsScreen(
                 }
 
                 Spacer(modifier = Modifier.height(6.dp))
+            }
+        }
+    }
+
+    // 네트워크 프라이버시 상세 설정 바텀시트
+    if (showNetworkPrivacyConfigSheet) {
+        val currentCfg = networkPrivacyState.config
+        var editMode by remember(currentCfg) { mutableStateOf(currentCfg.mode) }
+        var editDohUrl by remember(currentCfg) { mutableStateOf(currentCfg.dohServerUrl) }
+        var editSplitStrategy by remember(currentCfg) { mutableStateOf(currentCfg.splitStrategy) }
+        var editProxyType by remember(currentCfg) { mutableStateOf(currentCfg.remoteProxyType) }
+        var editProxyHost by remember(currentCfg) { mutableStateOf(currentCfg.remoteProxyHost) }
+        var editProxyPort by remember(currentCfg) { mutableStateOf(currentCfg.remoteProxyPort.toString()) }
+        var editProxyUser by remember(currentCfg) { mutableStateOf(currentCfg.remoteProxyUsername) }
+        var editProxyPassword by remember(currentCfg) { mutableStateOf("") }
+        var editFallbackDirect by remember(currentCfg) { mutableStateOf(currentCfg.fallbackToDirectOnError) }
+        var editBlockWebRtc by remember(currentCfg) { mutableStateOf(currentCfg.blockWebRtcInRemoteMode) }
+        var editDebugLog by remember(currentCfg) { mutableStateOf(currentCfg.debugLoggingEnabled) }
+
+        ModalBottomSheet(
+            onDismissRequest = { showNetworkPrivacyConfigSheet = false },
+            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+            containerColor = AppTheme.colors.surface,
+            shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
+            dragHandle = { AppleSheetHandle() }
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .navigationBarsPadding()
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 22.dp, vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp)
+            ) {
+                Text(
+                    text = "네트워크 프라이버시 설정",
+                    style = MaterialTheme.typography.titleLarge,
+                    color = AppTheme.colors.textPrimary
+                )
+
+                AppleSegmentedControl(
+                    options = listOf("DoH + SNI 분할", "원격 프록시"),
+                    selectedIndex = if (editMode == NetworkPrivacyMode.REMOTE_PROXY) 1 else 0,
+                    onSelected = { idx ->
+                        editMode = if (idx == 1) NetworkPrivacyMode.REMOTE_PROXY else NetworkPrivacyMode.DOH_SPLIT
+                    }
+                )
+
+                TossTextField(
+                    label = "DoH 서버 주소 (RFC 8484)",
+                    value = editDohUrl,
+                    onValueChange = { editDohUrl = it },
+                    placeholder = NetworkPrivacyConfig.DEFAULT_DOH_SERVER_URL,
+                    helperText = "https:// 표준 DoH 엔드포인트를 입력하거나 아래 기본 서버를 선택하세요."
+                )
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    listOf(
+                        "Cloudflare" to NetworkPrivacyConfig.DEFAULT_DOH_SERVER_URL,
+                        "Google" to NetworkPrivacyConfig.GOOGLE_DOH_SERVER_URL,
+                        "AdGuard" to NetworkPrivacyConfig.ADGUARD_DOH_SERVER_URL
+                    ).forEach { (label, url) ->
+                        val selected = editDohUrl.trim().equals(url, ignoreCase = true)
+                        Text(
+                            text = label,
+                            style = MaterialTheme.typography.labelMedium,
+                            color = if (selected) AppTheme.colors.accent else AppTheme.colors.textSecondary,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(
+                                    if (selected) AppTheme.colors.accentTint else AppTheme.colors.inputBackground
+                                )
+                                .clickable { editDohUrl = url }
+                                .padding(horizontal = 12.dp, vertical = 7.dp)
+                        )
+                    }
+                }
+
+                if (editMode == NetworkPrivacyMode.DOH_SPLIT) {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(
+                            text = "TLS ClientHello 분할 방식",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = AppTheme.colors.textSecondary
+                        )
+                        AppleSegmentedControl(
+                            options = listOf("TCP 세그먼트 분할", "TLS 레코드 분할"),
+                            selectedIndex = if (editSplitStrategy == TlsSplitStrategy.TLS_RECORD) 1 else 0,
+                            onSelected = { idx ->
+                                editSplitStrategy = if (idx == 1) {
+                                    TlsSplitStrategy.TLS_RECORD
+                                } else {
+                                    TlsSplitStrategy.TCP_SEGMENT
+                                }
+                            }
+                        )
+                    }
+                } else {
+                    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                        AppleSegmentedControl(
+                            options = listOf("HTTP CONNECT", "SOCKS5"),
+                            selectedIndex = if (editProxyType == RemoteProxyType.SOCKS5) 1 else 0,
+                            onSelected = { idx ->
+                                editProxyType = if (idx == 1) RemoteProxyType.SOCKS5 else RemoteProxyType.HTTP_CONNECT
+                            }
+                        )
+                        TossTextField(
+                            label = "원격 프록시 호스트",
+                            value = editProxyHost,
+                            onValueChange = { editProxyHost = it },
+                            placeholder = "예: proxy.example.com 또는 IP"
+                        )
+                        TossTextField(
+                            label = "포트",
+                            value = editProxyPort,
+                            onValueChange = { editProxyPort = it.filter { ch -> ch.isDigit() }.take(5) },
+                            placeholder = "8080"
+                        )
+                        TossTextField(
+                            label = "사용자명 (선택)",
+                            value = editProxyUser,
+                            onValueChange = { editProxyUser = it },
+                            placeholder = "인증 필요 시 입력"
+                        )
+                        TossTextField(
+                            label = "비밀번호 (선택 · Keystore 암호화)",
+                            value = editProxyPassword,
+                            onValueChange = { editProxyPassword = it },
+                            placeholder = if (currentCfg.hasRemoteProxyPassword) {
+                                "저장됨 · 변경 시 새로 입력"
+                            } else {
+                                "인증 필요 시 입력"
+                            },
+                            isPassword = true
+                        )
+                        if (currentCfg.hasRemoteProxyPassword) {
+                            TossSecondaryButton(
+                                text = "저장된 프록시 비밀번호 삭제",
+                                tintColor = AppTheme.colors.dangerTint,
+                                textColor = AppTheme.colors.danger,
+                                onClick = {
+                                    onSaveNetworkPrivacyConfig(currentCfg, null, true)
+                                },
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                        }
+                        SettingsSwitchRow(
+                            title = "WebRTC IP 노출 제한 (최선 보호)",
+                            subtitle = "원격 프록시 사용 시 페이지 내 RTCPeerConnection을 제한해요",
+                            checked = editBlockWebRtc,
+                            onCheckedChange = { editBlockWebRtc = it }
+                        )
+                    }
+                }
+
+                SettingsSwitchRow(
+                    title = "연결 실패 시 직접 연결 폴백",
+                    subtitle = "DoH·프록시 장애 시 일반 연결로 전환해요 (원격 IP 보호 시 OFF 권장)",
+                    checked = editFallbackDirect,
+                    onCheckedChange = { editFallbackDirect = it }
+                )
+
+                SettingsSwitchRow(
+                    title = "디버그 연결 로그 기록",
+                    subtitle = "실제 적용된 모드·해석 IP·분할/ECH 여부를 기록해요",
+                    checked = editDebugLog,
+                    onCheckedChange = { editDebugLog = it }
+                )
+
+                TossPrimaryButton(
+                    text = "설정 저장 및 적용",
+                    onClick = {
+                        val parsedPort = editProxyPort.toIntOrNull()?.coerceIn(1, 65535) ?: 8080
+                        val normalizedDoh = editDohUrl.trim()
+                            .takeIf { it.startsWith("https://", ignoreCase = true) }
+                            ?: NetworkPrivacyConfig.DEFAULT_DOH_SERVER_URL
+                        onSaveNetworkPrivacyConfig(
+                            currentCfg.copy(
+                                mode = editMode,
+                                dohServerUrl = normalizedDoh,
+                                splitStrategy = editSplitStrategy,
+                                remoteProxyType = editProxyType,
+                                remoteProxyHost = editProxyHost.trim(),
+                                remoteProxyPort = parsedPort,
+                                remoteProxyUsername = editProxyUser.trim(),
+                                fallbackToDirectOnError = editFallbackDirect,
+                                blockWebRtcInRemoteMode = editBlockWebRtc,
+                                debugLoggingEnabled = editDebugLog
+                            ),
+                            editProxyPassword.takeIf { it.isNotEmpty() },
+                            false
+                        )
+                        showNetworkPrivacyConfigSheet = false
+                    }
+                )
+                Spacer(modifier = Modifier.height(8.dp))
+            }
+        }
+    }
+
+    // 네트워크 디버그 연결 로그 바텀시트
+    if (showNetworkDebugLogSheet) {
+        ModalBottomSheet(
+            onDismissRequest = { showNetworkDebugLogSheet = false },
+            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+            containerColor = AppTheme.colors.surface,
+            shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
+            dragHandle = { AppleSheetHandle() }
+        ) {
+            val timeFmt = remember { SimpleDateFormat("HH:mm:ss", Locale.getDefault()) }
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .navigationBarsPadding()
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 22.dp, vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "네트워크 디버그 로그",
+                        style = MaterialTheme.typography.titleLarge,
+                        color = AppTheme.colors.textPrimary
+                    )
+                    if (networkPrivacyState.debugLogs.isNotEmpty()) {
+                        TextButton(onClick = onClearNetworkPrivacyLogs) {
+                            Text(
+                                text = "비우기",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = AppTheme.colors.danger
+                            )
+                        }
+                    }
+                }
+
+                if (networkPrivacyState.debugLogs.isEmpty()) {
+                    Text(
+                        text = "기록된 로그가 없어요. 설정에서 '디버그 연결 로그 기록'을 켜고 웹 프로필에 접속하면 적용된 모드와 분할 여부가 표시돼요.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = AppTheme.colors.textSecondary,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(AppTheme.colors.inputBackground)
+                            .padding(14.dp)
+                    )
+                } else {
+                    AppleGroupedSurface {
+                        networkPrivacyState.debugLogs.take(30).forEachIndexed { idx, entry ->
+                            if (idx > 0) TossHairlineDivider(startIndent = 14.dp)
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                                verticalArrangement = Arrangement.spacedBy(2.dp)
+                            ) {
+                                Text(
+                                    text = "[${timeFmt.format(Date(entry.timestampMillis))}] ${entry.modeLabel} · ${entry.targetHost}",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = if (entry.isError) AppTheme.colors.danger else AppTheme.colors.accent,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = entry.detail,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = AppTheme.colors.textSecondary
+                                )
+                            }
+                        }
+                    }
+                }
+                Spacer(modifier = Modifier.height(8.dp))
             }
         }
     }

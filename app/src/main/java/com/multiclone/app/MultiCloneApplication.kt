@@ -11,6 +11,8 @@ import com.multiclone.app.engine.apk.ApkClonerEngine
 import com.multiclone.app.engine.apk.ApkCompatibilityAnalyzer
 import com.multiclone.app.engine.apk.ApkSignerManager
 import com.multiclone.app.engine.apk.SplitApkInstaller
+import com.multiclone.app.engine.network.NetworkPrivacyConfigStore
+import com.multiclone.app.engine.network.NetworkPrivacyController
 import com.multiclone.app.engine.security.AppLockSessionTracker
 import com.multiclone.app.engine.security.PrivacyConfigStore
 import com.multiclone.app.engine.update.AppUpdateManager
@@ -59,6 +61,12 @@ class AppContainer(application: Application) {
     val privacyConfigStore = PrivacyConfigStore(application)
     val appLockSessionTracker = AppLockSessionTracker()
     val hiddenVaultSessionTracker = AppLockSessionTracker()
+
+    val networkPrivacyConfigStore = NetworkPrivacyConfigStore(application)
+    val networkPrivacyController = NetworkPrivacyController(
+        context = application,
+        configStore = networkPrivacyConfigStore
+    )
 }
 
 class MultiCloneApplication : Application() {
@@ -68,6 +76,9 @@ class MultiCloneApplication : Application() {
     override fun onCreate() {
         super.onCreate()
         container = AppContainer(this)
+        if (container.networkPrivacyConfigStore.config.value.enabled) {
+            container.networkPrivacyController.applyCurrentConfig()
+        }
 
         registerActivityLifecycleCallbacks(object : ActivityLifecycleCallbacks {
             override fun onActivityCreated(activity: Activity, savedInstanceState: Bundle?) {

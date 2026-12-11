@@ -108,6 +108,7 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.lifecycleScope
 import com.multiclone.app.MultiCloneApplication
 import com.multiclone.app.domain.model.WebProfile
+import com.multiclone.app.engine.network.NetworkPrivacyController
 import com.multiclone.app.engine.security.BiometricAuthHelper
 import com.multiclone.app.engine.security.PrivacyConfigStore
 import com.multiclone.app.engine.web.WebChromeCompatHelper
@@ -134,6 +135,7 @@ class WebProfileActivity : FragmentActivity() {
     private lateinit var shortcutManager: WebShortcutManager
     private lateinit var navigationStateStore: WebNavigationStateStore
     private lateinit var adBlockManager: AdBlockManager
+    private lateinit var networkPrivacyController: NetworkPrivacyController
 
     private var activeProfileKey: String? = null
     var isHiddenProfileWindow: Boolean = false
@@ -174,6 +176,7 @@ class WebProfileActivity : FragmentActivity() {
         val appContainer = (application as MultiCloneApplication).container
         navigationStateStore = appContainer.webNavigationStateStore
         adBlockManager = appContainer.adBlockManager
+        networkPrivacyController = appContainer.networkPrivacyController
 
         val profileKey = intent.getStringExtra(EXTRA_PROFILE_KEY)
         if (profileKey.isNullOrBlank()) {
@@ -915,6 +918,9 @@ class WebProfileActivity : FragmentActivity() {
                                         view?.evaluateJavascript(script, null)
                                     }
                                 }
+                                networkPrivacyController.buildWebRtcGuardScriptIfNeeded()?.let { script ->
+                                    view?.evaluateJavascript(script, null)
+                                }
                                 if (view != null && pendingRestoreScroll != null) {
                                     applyPendingScrollRestore(view, finalPass = false)
                                 }
@@ -1227,7 +1233,9 @@ class WebProfileActivity : FragmentActivity() {
 
                         webViewRef = this
                         activeWebView = this
-                        loadUrl(initialUrl)
+                        networkPrivacyController.ensureReadyForWebView {
+                            loadUrl(initialUrl)
+                        }
                     }
                 },
                 onRelease = { view ->
