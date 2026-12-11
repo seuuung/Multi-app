@@ -32,7 +32,113 @@ class AdBlockRuleMatcher(
         return matchesDomainOrParent(requestHost, blockedDomains)
     }
 
+    /**
+     * 메인 프레임 페이지 이동(location.href, 숨김 링크 등)이 명백한 광고·추적기 도메인으로 향할 때 차단합니다.
+     */
+    fun shouldBlockNavigation(
+        targetUrl: String,
+        pageUrl: String?,
+        enabled: Boolean,
+        userAllowlistedHosts: Set<String>
+    ): Boolean {
+        if (!enabled) return false
+        val targetHost = AdBlockFilterParser.extractHost(targetUrl) ?: return false
+
+        val pageHost = AdBlockFilterParser.extractHost(pageUrl)
+        if (pageHost != null && matchesDomainOrParent(pageHost, userAllowlistedHosts)) {
+            return false
+        }
+
+        if (matchesDomainOrParent(targetHost, exceptionDomains)) {
+            return false
+        }
+
+        return matchesDomainOrParent(targetHost, blockedDomains)
+    }
+
+    /**
+     * 동영상 플레이어 클릭 시 발생하는 window.open() 팝언더 광고 창을 차단합니다.
+     * - 비사용자 제스처 팝업 차단
+     * - 광고 도메인 팝업 차단
+     * - 일반 링크(<a>) 클릭이 아닌 JS window.open()으로 타 도메인으로 튀는 팝언더 차단
+     *   (단, 주요 소셜/OAuth 로그인 도메인은 허용)
+     */
+    fun shouldBlockPopup(
+        targetUrl: String,
+        pageUrl: String?,
+        isUserGesture: Boolean,
+        isFromAnchorLink: Boolean,
+        enabled: Boolean,
+        userAllowlistedHosts: Set<String>
+    ): Boolean {
+        if (!enabled) return false
+
+        val pageHost = AdBlockFilterParser.extractHost(pageUrl)
+        if (pageHost != null && matchesDomainOrParent(pageHost, userAllowlistedHosts)) {
+            return false
+        }
+
+        if (!isUserGesture) return true
+
+        val targetHost = AdBlockFilterParser.extractHost(targetUrl) ?: return true
+        if (matchesDomainOrParent(targetHost, exceptionDomains)) {
+            return false
+        }
+        if (matchesDomainOrParent(targetHost, blockedDomains)) {
+            return true
+        }
+
+        if (!isFromAnchorLink && pageHost != null) {
+            val sameSite = isSameSiteDomain(pageHost, targetHost)
+            val isAuthHost = matchesDomainOrParent(targetHost, LEGITIMATE_POPUP_AUTH_DOMAINS)
+            if (!sameSite && !isAuthHost) {
+                return true
+            }
+        }
+
+        return false
+    }
+
     companion object {
+        private val LEGITIMATE_POPUP_AUTH_DOMAINS = setOf(
+            "accounts.google.com",
+            "kauth.kakao.com",
+            "nid.naver.com",
+            "appleid.apple.com",
+            "login.microsoftonline.com",
+            "login.live.com",
+            "github.com",
+            "facebook.com",
+            "instagram.com",
+            "x.com",
+            "twitter.com",
+            "paypal.com",
+            "pay.naver.com",
+            "kakaopay.com"
+        )
+
+        private val TWO_LEVEL_PUBLIC_SUFFIXES = setOf(
+            "co.kr", "or.kr", "ne.kr", "go.kr", "ac.kr",
+            "co.jp", "ne.jp", "or.jp",
+            "co.uk", "org.uk", "com.au", "com.br", "com.cn", "com.tw", "com.hk"
+        )
+
+        fun isSameSiteDomain(hostA: String, hostB: String): Boolean {
+            if (hostA == hostB) return true
+            return registrableDomain(hostA) == registrableDomain(hostB)
+        }
+
+        private fun registrableDomain(host: String): String {
+            val parts = host.split('.')
+            if (parts.size <= 2) return host
+            val lastTwo = "${parts[parts.size - 2]}.${parts[parts.size - 1]}"
+            return if (lastTwo in TWO_LEVEL_PUBLIC_SUFFIXES && parts.size >= 3) {
+                "${parts[parts.size - 3]}.$lastTwo"
+            } else {
+                lastTwo
+            }
+        }
+
         fun matchesDomainOrParent(host: String, domainSet: Set<String>): Boolean {
             if (domainSet.isEmpty()) return false
             var current: String? = host

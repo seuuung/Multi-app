@@ -120,6 +120,33 @@ class AdBlockManager(private val context: Context) {
         )
     }
 
+    fun shouldBlockNavigation(targetUrl: String, pageUrl: String?): Boolean {
+        val currentState = _state.value
+        return matcher.shouldBlockNavigation(
+            targetUrl = targetUrl,
+            pageUrl = pageUrl,
+            enabled = currentState.enabled,
+            userAllowlistedHosts = currentState.allowlistedHosts
+        )
+    }
+
+    fun shouldBlockPopup(
+        targetUrl: String,
+        pageUrl: String?,
+        isUserGesture: Boolean,
+        isFromAnchorLink: Boolean
+    ): Boolean {
+        val currentState = _state.value
+        return matcher.shouldBlockPopup(
+            targetUrl = targetUrl,
+            pageUrl = pageUrl,
+            isUserGesture = isUserGesture,
+            isFromAnchorLink = isFromAnchorLink,
+            enabled = currentState.enabled,
+            userAllowlistedHosts = currentState.allowlistedHosts
+        )
+    }
+
     fun createEmptyBlockedResponse(): WebResourceResponse {
         return WebResourceResponse(
             "text/plain",

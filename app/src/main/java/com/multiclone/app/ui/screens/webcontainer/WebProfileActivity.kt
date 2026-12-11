@@ -8,8 +8,11 @@ import android.graphics.Bitmap
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.Message
+import android.view.View
 import android.view.ViewGroup
 import android.webkit.CookieManager
+import android.webkit.PermissionRequest
 import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
@@ -17,7 +20,11 @@ import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import android.widget.FrameLayout
 import android.widget.Toast
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -310,6 +317,10 @@ class WebProfileActivity : FragmentActivity() {
         var currentUrl by remember { mutableStateOf(initialUrl) }
         var blockedAdsCount by remember { mutableIntStateOf(0) }
         var showAdBlockSheet by remember { mutableStateOf(false) }
+        var fullscreenCustomView by remember { mutableStateOf<View?>(null) }
+        var fullscreenCustomViewCallback by remember {
+            mutableStateOf<WebChromeClient.CustomViewCallback?>(null)
+        }
 
         val currentHost = remember(currentUrl) { AdBlockFilterParser.extractHost(currentUrl) }
         val isSiteAllowlisted = remember(currentHost, adBlockState.allowlistedHosts) {
@@ -355,15 +366,34 @@ class WebProfileActivity : FragmentActivity() {
             }
         }
 
-        BackHandler(enabled = isEditingAddress || canGoBack) {
-            if (isEditingAddress) {
-                isEditingAddress = false
-                keyboardController?.hide()
+        LaunchedEffect(fullscreenCustomView) {
+            val controller = WindowCompat.getInsetsController(window, window.decorView)
+            if (fullscreenCustomView != null) {
+                controller.systemBarsBehavior =
+                    WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+                controller.hide(WindowInsetsCompat.Type.systemBars())
             } else {
-                webViewRef?.goBack()
+                controller.show(WindowInsetsCompat.Type.systemBars())
             }
         }
 
+        BackHandler(enabled = fullscreenCustomView != null || isEditingAddress || canGoBack) {
+            when {
+                fullscreenCustomView != null -> {
+                    val callback = fullscreenCustomViewCallback
+                    fullscreenCustomView = null
+                    fullscreenCustomViewCallback = null
+                    callback?.onCustomViewHidden()
+                }
+                isEditingAddress -> {
+                    isEditingAddress = false
+                    keyboardController?.hide()
+                }
+                else -> webViewRef?.goBack()
+            }
+        }
+
+        Box(modifier = Modifier.fillMaxSize()) {
         Column(
             modifier = Modifier
                 .fillMaxSize()
@@ -707,8 +737,9 @@ class WebProfileActivity : FragmentActivity() {
                             javaScriptEnabled = true
                             domStorageEnabled = true
                             allowFileAccess = false
-                            setSupportMultipleWindows(false)
-                            javaScriptCanOpenWindowsAutomatically = true
+                            setSupportMultipleWindows(true)
+                            javaScriptCanOpenWindowsAutomatically = false
+                            mediaPlaybackRequiresUserGesture = false
                             loadWithOverviewMode = true
                             useWideViewPort = true
                             builtInZoomControls = true
@@ -770,7 +801,19 @@ class WebProfileActivity : FragmentActivity() {
                             ): Boolean {
                                 val targetUri = request?.url ?: return false
                                 val scheme = targetUri.scheme?.lowercase() ?: return false
-                                return !(scheme == "http" || scheme == "https")
+                                if (!(scheme == "http" || scheme == "https")) {
+                                    return true
+                                }
+                                val targetUrl = targetUri.toString()
+                                if (adBlockManager.shouldBlockNavigation(
+                                        targetUrl = targetUrl,
+                                        pageUrl = currentPageUrlForAdBlock
+                                    )
+                                ) {
+                                    view?.post { blockedAdsCount++ }
+                                    return true
+                                }
+                                return false
                             }
 
                             override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
@@ -849,6 +892,101 @@ class WebProfileActivity : FragmentActivity() {
                                 loadProgress = newProgress / 100f
                             }
 
+                            override fun onCreateWindow(
+                                view: WebView?,
+                                isDialog: Boolean,
+                                isUserGesture: Boolean,
+                                resultMsg: Message?
+                            ): Boolean {
+                                val parentView = view ?: return false
+                                val hitType = parentView.hitTestResult.type
+                                val isFromAnchorLink =
+                                    hitType == WebView.HitTestResult.SRC_ANCHOR_TYPE ||
+                                        hitType == WebView.HitTestResult.SRC_IMAGE_ANCHOR_TYPE
+
+                                // 사용자 클릭 없는 자동 팝업은 즉시 차단
+                                if (!isUserGesture &&
+                                    adBlockManager.isEnabled() &&
+                                    !adBlockManager.isSiteAllowlisted(currentPageUrlForAdBlock)
+                                ) {
+                                    parentView.post { blockedAdsCount++ }
+                                    return false
+                                }
+
+                                val transport = resultMsg?.obj as? WebView.WebViewTransport
+                                    ?: return false
+
+                                // 임시 인터셉터 WebView로 팝업 목적지 URL을 먼저 검사해 광고 팝언더를 차단합니다.
+                                var destroyed = false
+                                val tempPopupView = WebView(ctx)
+                                val cleanup = Runnable {
+                                    if (!destroyed) {
+                                        destroyed = true
+                                        tempPopupView.stopLoading()
+                                        tempPopupView.destroy()
+                                    }
+                                }
+
+                                tempPopupView.webViewClient = object : WebViewClient() {
+                                    override fun shouldOverrideUrlLoading(
+                                        popupView: WebView?,
+                                        request: WebResourceRequest?
+                                    ): Boolean {
+                                        val popupUrl = request?.url?.toString().orEmpty()
+                                        val blocked = !isAllowedWebUrl(popupUrl) ||
+                                            adBlockManager.shouldBlockPopup(
+                                                targetUrl = popupUrl,
+                                                pageUrl = currentPageUrlForAdBlock,
+                                                isUserGesture = isUserGesture,
+                                                isFromAnchorLink = isFromAnchorLink
+                                            )
+                                        if (blocked) {
+                                            parentView.post { blockedAdsCount++ }
+                                        } else {
+                                            parentView.post { parentView.loadUrl(popupUrl) }
+                                        }
+                                        parentView.removeCallbacks(cleanup)
+                                        cleanup.run()
+                                        return true
+                                    }
+                                }
+
+                                parentView.postDelayed(cleanup, 3000L)
+                                transport.webView = tempPopupView
+                                resultMsg.sendToTarget()
+                                return true
+                            }
+
+                            override fun onShowCustomView(
+                                view: View?,
+                                callback: CustomViewCallback?
+                            ) {
+                                if (view == null) {
+                                    callback?.onCustomViewHidden()
+                                    return
+                                }
+                                val previousCallback = fullscreenCustomViewCallback
+                                fullscreenCustomViewCallback = callback
+                                fullscreenCustomView = view
+                                previousCallback?.onCustomViewHidden()
+                            }
+
+                            override fun onHideCustomView() {
+                                val callback = fullscreenCustomViewCallback
+                                fullscreenCustomView = null
+                                fullscreenCustomViewCallback = null
+                                callback?.onCustomViewHidden()
+                            }
+
+                            override fun onPermissionRequest(request: PermissionRequest?) {
+                                val req = request ?: return
+                                if (req.resources.contains(PermissionRequest.RESOURCE_PROTECTED_MEDIA_ID)) {
+                                    req.grant(arrayOf(PermissionRequest.RESOURCE_PROTECTED_MEDIA_ID))
+                                } else {
+                                    req.deny()
+                                }
+                            }
+
                             override fun onShowFileChooser(
                                 webView: WebView?,
                                 callback: ValueCallback<Array<Uri>>?,
@@ -888,6 +1026,35 @@ class WebProfileActivity : FragmentActivity() {
                     view.destroy()
                 }
             )
+        }
+
+        // HTML5 동영상 전체 화면 오버레이
+        fullscreenCustomView?.let { customView ->
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color.Black)
+            ) {
+                AndroidView(
+                    modifier = Modifier.fillMaxSize(),
+                    factory = { ctx ->
+                        FrameLayout(ctx).apply {
+                            (customView.parent as? ViewGroup)?.removeView(customView)
+                            addView(
+                                customView,
+                                FrameLayout.LayoutParams(
+                                    ViewGroup.LayoutParams.MATCH_PARENT,
+                                    ViewGroup.LayoutParams.MATCH_PARENT
+                                )
+                            )
+                        }
+                    },
+                    onRelease = { container ->
+                        container.removeAllViews()
+                    }
+                )
+            }
+        }
         }
 
         if (showAdBlockSheet) {

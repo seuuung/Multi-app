@@ -113,4 +113,80 @@ class AdBlockEngineTest {
         assertNull(AdBlockFilterParser.extractHost("javascript:alert(1)"))
         assertNull(AdBlockFilterParser.extractHost("about:blank"))
     }
+
+    @Test
+    fun blocksAdNavigationAndCrossDomainVideoPopundersWhileAllowingAuthAndAnchors() {
+        val matcher = AdBlockRuleMatcher(
+            blockedDomains = setOf("popads.net", "adsterra.com"),
+            exceptionDomains = emptySet()
+        )
+
+        // 광고 도메인 메인 프레임 리다이렉트 차단
+        assertTrue(
+            matcher.shouldBlockNavigation(
+                targetUrl = "https://go.popads.net/click?id=1",
+                pageUrl = "https://video-site.com/watch/123",
+                enabled = true,
+                userAllowlistedHosts = emptySet()
+            )
+        )
+
+        // 일반 사이트 이동은 허용
+        assertFalse(
+            matcher.shouldBlockNavigation(
+                targetUrl = "https://video-site.com/watch/456",
+                pageUrl = "https://video-site.com/watch/123",
+                enabled = true,
+                userAllowlistedHosts = emptySet()
+            )
+        )
+
+        // 동영상 플레이어 클릭 시 필터에 없는 신규 타 도메인 JS window.open() 팝언더 차단
+        assertTrue(
+            matcher.shouldBlockPopup(
+                targetUrl = "https://random-new-ad-landing.xyz/promo",
+                pageUrl = "https://video-site.com/watch/123",
+                isUserGesture = true,
+                isFromAnchorLink = false,
+                enabled = true,
+                userAllowlistedHosts = emptySet()
+            )
+        )
+
+        // 비사용자 제스처 자동 팝업 차단
+        assertTrue(
+            matcher.shouldBlockPopup(
+                targetUrl = "https://video-site.com/ad",
+                pageUrl = "https://video-site.com/watch/123",
+                isUserGesture = false,
+                isFromAnchorLink = false,
+                enabled = true,
+                userAllowlistedHosts = emptySet()
+            )
+        )
+
+        // OAuth 로그인 팝업은 허용
+        assertFalse(
+            matcher.shouldBlockPopup(
+                targetUrl = "https://accounts.google.com/o/oauth2/v2/auth",
+                pageUrl = "https://video-site.com/login",
+                isUserGesture = true,
+                isFromAnchorLink = false,
+                enabled = true,
+                userAllowlistedHosts = emptySet()
+            )
+        )
+
+        // 사용자가 실제 <a target="_blank"> 링크를 누른 비광고 외부 링크는 허용
+        assertFalse(
+            matcher.shouldBlockPopup(
+                targetUrl = "https://docs.example.org/guide",
+                pageUrl = "https://video-site.com/watch/123",
+                isUserGesture = true,
+                isFromAnchorLink = true,
+                enabled = true,
+                userAllowlistedHosts = emptySet()
+            )
+        )
+    }
 }

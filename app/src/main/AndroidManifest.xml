@@ -32,9 +32,10 @@
 
         <activity
             android:name=".ui.screens.webcontainer.WebProfileActivity"
-            android:configChanges="orientation|screenSize|screenLayout|keyboardHidden"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboardHidden"
             android:documentLaunchMode="intoExisting"
             android:exported="true"
+            android:hardwareAccelerated="true"
             android:launchMode="standard"
             android:theme="@style/Theme.MultiClone">
             <intent-filter>
