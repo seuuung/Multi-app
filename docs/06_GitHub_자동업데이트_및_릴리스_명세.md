@@ -2,7 +2,7 @@
 title: "GitHub 자동 업데이트 및 릴리스 파이프라인 명세"
 doc_id: SPEC-UPDATE-06
 version: "1.0.0"
-baseline_commit: "2e1a2a3"
+baseline_commit: "5a78609"
 working_tree: "깨끗함(커밋됨)"
 updated: "2026-12-11"
 status: "활성"
@@ -34,8 +34,10 @@ related:
 1. `GET https://api.github.com/repos/{owner}/{repo}/releases/latest` 호출
    - 공통 헤더: `Accept: application/vnd.github+json`, `X-GitHub-Api-Version: 2022-11-28`, `User-Agent: MultiClone-Android-Updater`
    - 토큰 설정 시 추가 헤더: `Authorization: Bearer <Fine-grained PAT>`
-2. 응답의 `tag_name`을 `ReleaseVersionComparator.isNewer(remoteVersion, BuildConfig.VERSION_NAME)`으로 시맨틱 버전 비교한다.
-3. 응답의 `assets` 중 `.apk` 확장자를 가진 에셋(`release` > `universal` > 기타 순)을 선택한다.
+   - 조건부 요청(`ETag`): `UpdateConfigStore`에 직전 `ETag`와 릴리스 JSON이 캐시되어 있으면 `If-None-Match` 헤더를 전송하며, `304 Not Modified` 응답 시 GitHub Rate Limit 차감 없이 캐시 결과를 재사용한다.
+2. **공개 저장소 403/429 Rate Limit 자동 폴백**: 토큰 미등록(공개 저장소 모드)에서 VPN·공용 IP 등으로 API 호출 제한(`403`/`429`)이 발생하면, `https://github.com/{owner}/{repo}/releases/latest` 리다이렉트(`Location: .../releases/tag/<tag>`) 및 `releases/expanded_assets/<tag>` 공개 웹 경로(HTTPS 강제)로 자동 폴백해 APK 다운로드 주소와 표시된 `sha256:` 다이제스트를 조회한다.
+3. 응답의 `tag_name`을 `ReleaseVersionComparator.isNewer(remoteVersion, BuildConfig.VERSION_NAME)`으로 시맨틱 버전 비교한다.
+4. 응답의 `assets` 중 `.apk` 확장자를 가진 에셋(`release` > `universal` > 기타 순)을 선택한다.
 
 ### 1.2 비공개 저장소 2단계 APK 다운로드
 비공개 저장소에서는 `browser_download_url` 직접 요청 시 404가 발생하거나 리다이렉트 대상 스토리지(S3)가 `Authorization` 헤더를 거부(400)하므로 아래 2단계 절차를 따른다.
