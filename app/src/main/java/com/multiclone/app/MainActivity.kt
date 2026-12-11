@@ -8,17 +8,29 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Apps
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -27,7 +39,11 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.multiclone.app.domain.model.UpdateStatus
+import com.multiclone.app.domain.model.UpdateUiState
 import com.multiclone.app.domain.model.WebProfile
 import com.multiclone.app.ui.screens.appclone.AppCloneScreen
 import com.multiclone.app.ui.screens.home.HomeScreen
@@ -133,6 +149,7 @@ private fun MultiCloneRoot(
     val selectedDraft by viewModel.selectedDraft.collectAsStateWithLifecycle()
     val cloneProgress by viewModel.cloneProgress.collectAsStateWithLifecycle()
     val settingsState by viewModel.settingsState.collectAsStateWithLifecycle()
+    val updateState by viewModel.updateState.collectAsStateWithLifecycle()
 
     LaunchedEffect(Unit) {
         viewModel.toastMessages.collect { onShowToast(it) }
@@ -204,11 +221,135 @@ private fun MultiCloneRoot(
             MainTab.SETTINGS -> SettingsScreen(
                 modifier = Modifier.padding(innerPadding),
                 settingsState = settingsState,
+                updateState = updateState,
                 onOpenInstallPermissionSettings = onOpenInstallPermissionSettings,
+                onCheckForUpdates = { viewModel.checkForUpdates(silentIfUpToDateOrError = false) },
+                onOpenUpdateDialog = viewModel::openUpdateDialog,
+                onSaveRepoSlug = viewModel::saveUpdateRepoSlug,
+                onSaveGitHubToken = viewModel::saveGitHubToken,
+                onClearGitHubToken = viewModel::clearGitHubToken,
+                onToggleAutoCheck = viewModel::setAutoCheckOnStartup,
                 onRegenerateSigningKey = viewModel::regenerateSigningKey,
                 onClearWorkCache = viewModel::clearWorkCache,
                 onRefresh = viewModel::refreshSettings
             )
         }
     }
+
+    if (updateState.showUpdateDialog && updateState.latestRelease != null) {
+        AppUpdateDialog(
+            updateState = updateState,
+            canInstallPackages = settingsState.canInstallPackages,
+            onDownloadAndInstall = viewModel::downloadAndInstallUpdate,
+            onOpenInstallPermissionSettings = onOpenInstallPermissionSettings,
+            onDismiss = viewModel::dismissUpdateDialog
+        )
+    }
+}
+
+@Composable
+private fun AppUpdateDialog(
+    updateState: UpdateUiState,
+    canInstallPackages: Boolean,
+    onDownloadAndInstall: () -> Unit,
+    onOpenInstallPermissionSettings: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    val release = updateState.latestRelease ?: return
+    val isDownloading = updateState.status == UpdateStatus.DOWNLOADING
+    val isInstalling = updateState.status == UpdateStatus.INSTALLING
+    val apkAsset = release.apkAsset
+
+    AlertDialog(
+        onDismissRequest = { if (!isDownloading) onDismiss() },
+        title = {
+            Text(
+                text = "새 버전 업데이트 (${release.tagName})",
+                fontWeight = FontWeight.Bold
+            )
+        },
+        text = {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text(
+                    text = "현재 v${updateState.currentVersionName} → 최신 v${release.versionName}",
+                    style = MaterialTheme.typography.titleSmall,
+                    color = MaterialTheme.colorScheme.primary
+                )
+
+                if (apkAsset != null) {
+                    val sizeMb = apkAsset.sizeBytes / (1024.0 * 1024.0)
+                    Text(
+                        text = "APK 파일: ${apkAsset.name} (%.1f MB)".format(sizeMb),
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                } else {
+                    Text(
+                        text = "이 릴리스에 첨부된 APK 파일이 없습니다.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error
+                    )
+                }
+
+                if (release.body.isNotBlank()) {
+                    Spacer(modifier = Modifier.height(2.dp))
+                    Text(
+                        text = release.body,
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                }
+
+                if (isDownloading) {
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Text(updateState.statusMessage, style = MaterialTheme.typography.labelMedium)
+                    LinearProgressIndicator(
+                        progress = { updateState.downloadProgress },
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+
+                if (isInstalling) {
+                    Text(
+                        text = updateState.statusMessage,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.secondary
+                    )
+                }
+
+                if (!updateState.errorMessage.isNullOrBlank()) {
+                    Text(
+                        text = updateState.errorMessage,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            if (!canInstallPackages) {
+                Button(onClick = onOpenInstallPermissionSettings) {
+                    Text("설치 권한 허용")
+                }
+            } else {
+                Button(
+                    onClick = onDownloadAndInstall,
+                    enabled = !isDownloading && !isInstalling && apkAsset != null
+                ) {
+                    Text(if (isDownloading) "다운로드 중..." else "지금 업데이트")
+                }
+            }
+        },
+        dismissButton = {
+            if (!isDownloading) {
+                TextButton(onClick = onDismiss) {
+                    Text("나중에")
+                }
+            }
+        }
+    )
 }

@@ -9,10 +9,13 @@ import com.multiclone.app.engine.apk.ApkClonerEngine
 import com.multiclone.app.engine.apk.ApkCompatibilityAnalyzer
 import com.multiclone.app.engine.apk.ApkSignerManager
 import com.multiclone.app.engine.apk.SplitApkInstaller
+import com.multiclone.app.engine.update.AppUpdateManager
+import com.multiclone.app.engine.update.UpdateConfigStore
 import com.multiclone.app.engine.web.WebProfileManager
 import com.multiclone.app.engine.web.WebShortcutManager
 
 class AppContainer(application: Application) {
+    val selfPackageName: String = application.packageName
     private val database: AppDatabase = AppDatabase.getInstance(application)
 
     val installedAppsRepository = InstalledAppsRepository(application)
@@ -30,6 +33,13 @@ class AppContainer(application: Application) {
 
     val webProfileManager = WebProfileManager()
     val webShortcutManager = WebShortcutManager(application)
+
+    val updateConfigStore = UpdateConfigStore(application)
+    val appUpdateManager = AppUpdateManager(
+        context = application,
+        configStore = updateConfigStore,
+        installer = splitApkInstaller
+    )
 }
 
 class MultiCloneApplication : Application() {

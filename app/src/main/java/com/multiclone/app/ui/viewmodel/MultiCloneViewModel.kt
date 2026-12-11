@@ -5,15 +5,19 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.multiclone.app.AppContainer
+import com.multiclone.app.BuildConfig
 import com.multiclone.app.data.local.ClonedAppEntity
 import com.multiclone.app.domain.model.CloneConfig
 import com.multiclone.app.domain.model.CloneProgress
 import com.multiclone.app.domain.model.CloneStage
 import com.multiclone.app.domain.model.CompatibilityReport
 import com.multiclone.app.domain.model.InstalledAppInfo
+import com.multiclone.app.domain.model.UpdateStatus
+import com.multiclone.app.domain.model.UpdateUiState
 import com.multiclone.app.domain.model.WebProfile
 import com.multiclone.app.engine.apk.InstallEvent
 import com.multiclone.app.engine.apk.InstallEventBus
+import com.multiclone.app.engine.update.UpdateCheckResult
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -73,6 +77,9 @@ class MultiCloneViewModel(
     private val _settingsState = MutableStateFlow(SettingsState())
     val settingsState: StateFlow<SettingsState> = _settingsState.asStateFlow()
 
+    private val _updateState = MutableStateFlow(loadInitialUpdateState())
+    val updateState: StateFlow<UpdateUiState> = _updateState.asStateFlow()
+
     private val _toastMessages = MutableSharedFlow<String>(extraBufferCapacity = 8)
     val toastMessages: SharedFlow<String> = _toastMessages.asSharedFlow()
 
@@ -85,6 +92,20 @@ class MultiCloneViewModel(
         loadInstalledApps()
         refreshSettings()
         observeInstallEvents()
+        if (container.updateConfigStore.isAutoCheckEnabled()) {
+            checkForUpdates(silentIfUpToDateOrError = true)
+        }
+    }
+
+    private fun loadInitialUpdateState(): UpdateUiState {
+        val store = container.updateConfigStore
+        return UpdateUiState(
+            currentVersionName = BuildConfig.VERSION_NAME,
+            repoSlug = store.getRepoSlug(),
+            hasTokenConfigured = store.hasToken(),
+            tokenPreview = store.getTokenPreview(),
+            autoCheckOnStartup = store.isAutoCheckEnabled()
+        )
     }
 
     private fun observeInstallEvents() {
@@ -96,6 +117,19 @@ class MultiCloneViewModel(
                     }
 
                     is InstallEvent.Succeeded -> {
+                        if (event.targetPackageName == container.selfPackageName) {
+                            _updateState.update {
+                                it.copy(
+                                    status = UpdateStatus.UP_TO_DATE,
+                                    statusMessage = "앱 업데이트 설치가 완료되었습니다.",
+                                    errorMessage = null,
+                                    showUpdateDialog = false
+                                )
+                            }
+                            _toastMessages.tryEmit("MultiClone 업데이트가 완료되었습니다.")
+                            return@collect
+                        }
+
                         val pending = pendingCloneMetadata
                         if (pending != null && pending.second.targetPackageName == event.targetPackageName) {
                             val (sourceApp, config) = pending
@@ -121,6 +155,17 @@ class MultiCloneViewModel(
                     }
 
                     is InstallEvent.Failed -> {
+                        if (event.targetPackageName == container.selfPackageName) {
+                            _updateState.update {
+                                it.copy(
+                                    status = UpdateStatus.ERROR,
+                                    statusMessage = "업데이트 설치 실패",
+                                    errorMessage = event.message
+                                )
+                            }
+                            return@collect
+                        }
+
                         pendingCloneMetadata = null
                         _cloneProgress.value = CloneProgress(
                             stage = CloneStage.FAILED,
@@ -132,6 +177,163 @@ class MultiCloneViewModel(
                 }
             }
         }
+    }
+
+    fun checkForUpdates(silentIfUpToDateOrError: Boolean = false) {
+        viewModelScope.launch {
+            _updateState.update {
+                it.copy(
+                    status = UpdateStatus.CHECKING,
+                    statusMessage = "GitHub 최신 릴리스 확인 중...",
+                    errorMessage = null
+                )
+            }
+
+            when (val result = container.appUpdateManager.checkForUpdate()) {
+                is UpdateCheckResult.UpdateAvailable -> {
+                    _updateState.update {
+                        it.copy(
+                            status = UpdateStatus.UPDATE_AVAILABLE,
+                            latestRelease = result.release,
+                            statusMessage = "새 버전 ${result.release.tagName} 사용 가능",
+                            errorMessage = null,
+                            showUpdateDialog = true
+                        )
+                    }
+                }
+
+                is UpdateCheckResult.UpToDate -> {
+                    _updateState.update {
+                        it.copy(
+                            status = UpdateStatus.UP_TO_DATE,
+                            statusMessage = "현재 최신 버전(v${BuildConfig.VERSION_NAME})입니다.",
+                            errorMessage = null
+                        )
+                    }
+                    if (!silentIfUpToDateOrError) {
+                        _toastMessages.tryEmit("이미 최신 버전(v${BuildConfig.VERSION_NAME})입니다.")
+                    }
+                }
+
+                is UpdateCheckResult.Failed -> {
+                    _updateState.update {
+                        it.copy(
+                            status = if (silentIfUpToDateOrError) UpdateStatus.IDLE else UpdateStatus.ERROR,
+                            statusMessage = if (silentIfUpToDateOrError) "" else "업데이트 확인 실패",
+                            errorMessage = if (silentIfUpToDateOrError) null else result.message
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    fun downloadAndInstallUpdate() {
+        val release = _updateState.value.latestRelease ?: return
+        viewModelScope.launch {
+            _updateState.update {
+                it.copy(
+                    status = UpdateStatus.DOWNLOADING,
+                    downloadProgress = 0f,
+                    statusMessage = "${release.tagName} APK 다운로드 중...",
+                    errorMessage = null
+                )
+            }
+
+            runCatching {
+                container.appUpdateManager.downloadAndInstallUpdate(
+                    release = release,
+                    onProgress = { progress ->
+                        _updateState.update {
+                            it.copy(
+                                status = UpdateStatus.DOWNLOADING,
+                                downloadProgress = progress,
+                                statusMessage = "${release.tagName} 다운로드 중 (${(progress * 100).toInt()}%)"
+                            )
+                        }
+                    }
+                )
+            }.onSuccess {
+                _updateState.update {
+                    it.copy(
+                        status = UpdateStatus.INSTALLING,
+                        downloadProgress = 1f,
+                        statusMessage = "시스템 업데이트 확인 창에서 설치를 완료해 주세요."
+                    )
+                }
+            }.onFailure { err ->
+                _updateState.update {
+                    it.copy(
+                        status = UpdateStatus.ERROR,
+                        statusMessage = "업데이트 다운로드/설치 실패",
+                        errorMessage = err.message ?: err.javaClass.simpleName
+                    )
+                }
+            }
+        }
+    }
+
+    fun openUpdateDialog() {
+        if (_updateState.value.latestRelease != null) {
+            _updateState.update { it.copy(showUpdateDialog = true) }
+        }
+    }
+
+    fun dismissUpdateDialog() {
+        val current = _updateState.value.status
+        if (current != UpdateStatus.DOWNLOADING) {
+            _updateState.update { it.copy(showUpdateDialog = false) }
+        }
+    }
+
+    fun saveUpdateRepoSlug(slug: String) {
+        val trimmed = slug.trim()
+        if (trimmed.isBlank()) {
+            _toastMessages.tryEmit("저장소 경로(owner/repo)를 입력해 주세요.")
+            return
+        }
+        container.updateConfigStore.setRepoSlug(trimmed)
+        _updateState.update {
+            it.copy(repoSlug = container.updateConfigStore.getRepoSlug())
+        }
+        _toastMessages.tryEmit("업데이트 저장소 경로가 저장되었습니다.")
+    }
+
+    fun saveGitHubToken(rawToken: String) {
+        if (rawToken.isBlank()) {
+            _toastMessages.tryEmit("저장할 토큰을 입력해 주세요.")
+            return
+        }
+        runCatching {
+            container.updateConfigStore.saveToken(rawToken)
+        }.onSuccess {
+            _updateState.update {
+                it.copy(
+                    hasTokenConfigured = container.updateConfigStore.hasToken(),
+                    tokenPreview = container.updateConfigStore.getTokenPreview(),
+                    errorMessage = null
+                )
+            }
+            _toastMessages.tryEmit("GitHub 토큰이 Android Keystore로 암호화 저장되었습니다.")
+        }.onFailure { err ->
+            _toastMessages.tryEmit("토큰 암호화 저장 실패: ${err.message}")
+        }
+    }
+
+    fun clearGitHubToken() {
+        container.updateConfigStore.clearToken()
+        _updateState.update {
+            it.copy(
+                hasTokenConfigured = false,
+                tokenPreview = ""
+            )
+        }
+        _toastMessages.tryEmit("저장된 GitHub 토큰을 삭제했습니다.")
+    }
+
+    fun setAutoCheckOnStartup(enabled: Boolean) {
+        container.updateConfigStore.setAutoCheckEnabled(enabled)
+        _updateState.update { it.copy(autoCheckOnStartup = enabled) }
     }
 
     fun loadInstalledApps(includeSystem: Boolean = _includeSystemApps.value) {
@@ -302,7 +504,8 @@ class MultiCloneViewModel(
     fun clearWorkCache() {
         viewModelScope.launch {
             val bytes = withContext(Dispatchers.IO) {
-                container.apkClonerEngine.clearAllWorkCache()
+                container.apkClonerEngine.clearAllWorkCache() +
+                    container.appUpdateManager.clearDownloadedUpdates()
             }
             val mb = bytes / (1024.0 * 1024.0)
             _toastMessages.tryEmit("임시 캐시 %.2f MB를 정리했습니다.".format(mb))
