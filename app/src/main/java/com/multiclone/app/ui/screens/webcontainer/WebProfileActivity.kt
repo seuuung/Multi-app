@@ -13,6 +13,7 @@ import android.webkit.CookieManager
 import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
@@ -25,6 +26,7 @@ import androidx.fragment.app.FragmentActivity
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -48,20 +50,28 @@ import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.ArrowForward
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Computer
+import androidx.compose.material.icons.rounded.GppGood
+import androidx.compose.material.icons.rounded.GppMaybe
 import androidx.compose.material.icons.rounded.PhoneAndroid
 import androidx.compose.material.icons.rounded.PushPin
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -89,6 +99,10 @@ import com.multiclone.app.engine.web.WebNavigationStateStore
 import com.multiclone.app.engine.web.WebProfileManager
 import com.multiclone.app.engine.web.WebShortcutManager
 import com.multiclone.app.engine.web.WebUrlResolver
+import com.multiclone.app.engine.web.adblock.AdBlockFilterParser
+import com.multiclone.app.engine.web.adblock.AdBlockManager
+import com.multiclone.app.engine.web.adblock.AdBlockRuleMatcher
+import com.multiclone.app.ui.components.AppleSheetHandle
 import com.multiclone.app.ui.components.BiometricLockGateScreen
 import com.multiclone.app.ui.components.TossHairlineDivider
 import com.multiclone.app.ui.theme.AppTheme
@@ -103,9 +117,12 @@ class WebProfileActivity : FragmentActivity() {
     private val profileManager = WebProfileManager()
     private lateinit var shortcutManager: WebShortcutManager
     private lateinit var navigationStateStore: WebNavigationStateStore
+    private lateinit var adBlockManager: AdBlockManager
 
     private var activeProfileKey: String? = null
     private var activeWebView: WebView? = null
+    @Volatile
+    private var currentPageUrlForAdBlock: String? = null
     private var latestVisitedUrl: String? = null
     private var latestScrollX: Int = 0
     private var latestScrollY: Int = 0
@@ -129,7 +146,9 @@ class WebProfileActivity : FragmentActivity() {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         shortcutManager = WebShortcutManager(this)
-        navigationStateStore = (application as MultiCloneApplication).container.webNavigationStateStore
+        val appContainer = (application as MultiCloneApplication).container
+        navigationStateStore = appContainer.webNavigationStateStore
+        adBlockManager = appContainer.adBlockManager
 
         val profileKey = intent.getStringExtra(EXTRA_PROFILE_KEY)
         if (profileKey.isNullOrBlank()) {
@@ -210,6 +229,7 @@ class WebProfileActivity : FragmentActivity() {
                         WebProfileWindowContent(
                             profile = verifiedProfile,
                             navigationStateStore = navigationStateStore,
+                            adBlockManager = adBlockManager,
                             isMultiProfileSupported = profileManager.isMultiProfileSupported(),
                             onPinShortcut = {
                                 val requested = shortcutManager.requestPinShortcut(verifiedProfile)
@@ -267,11 +287,13 @@ class WebProfileActivity : FragmentActivity() {
         }
     }
 
+    @OptIn(ExperimentalMaterial3Api::class)
     @SuppressLint("SetJavaScriptEnabled", "ClickableViewAccessibility")
     @Composable
     private fun WebProfileWindowContent(
         profile: WebProfile,
         navigationStateStore: WebNavigationStateStore,
+        adBlockManager: AdBlockManager,
         isMultiProfileSupported: Boolean,
         onPinShortcut: () -> Unit,
         onClose: () -> Unit
@@ -283,8 +305,20 @@ class WebProfileActivity : FragmentActivity() {
             restoredState?.lastUrl?.takeIf { isAllowedWebUrl(it) } ?: profile.url
         }
 
+        val adBlockState by adBlockManager.state.collectAsStateWithLifecycle()
         var webViewRef by remember { mutableStateOf<WebView?>(null) }
         var currentUrl by remember { mutableStateOf(initialUrl) }
+        var blockedAdsCount by remember { mutableIntStateOf(0) }
+        var showAdBlockSheet by remember { mutableStateOf(false) }
+
+        val currentHost = remember(currentUrl) { AdBlockFilterParser.extractHost(currentUrl) }
+        val isSiteAllowlisted = remember(currentHost, adBlockState.allowlistedHosts) {
+            currentHost != null && AdBlockRuleMatcher.matchesDomainOrParent(
+                currentHost,
+                adBlockState.allowlistedHosts
+            )
+        }
+        val isAdBlockActiveOnSite = adBlockState.enabled && !isSiteAllowlisted
         var loadProgress by remember { mutableFloatStateOf(0f) }
         var isLoading by remember { mutableStateOf(true) }
         var canGoBack by remember { mutableStateOf(false) }
@@ -437,31 +471,31 @@ class WebProfileActivity : FragmentActivity() {
                         modifier = Modifier
                             .fillMaxWidth()
                             .height(54.dp)
-                            .padding(horizontal = 6.dp),
+                            .padding(horizontal = 4.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         IconButton(
                             onClick = { webViewRef?.goBack() },
                             enabled = canGoBack,
-                            modifier = Modifier.size(36.dp)
+                            modifier = Modifier.size(32.dp)
                         ) {
                             Icon(
                                 imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
                                 contentDescription = "뒤로",
                                 tint = if (canGoBack) AppTheme.colors.textPrimary else AppTheme.colors.textTertiary.copy(alpha = 0.4f),
-                                modifier = Modifier.size(20.dp)
+                                modifier = Modifier.size(19.dp)
                             )
                         }
                         IconButton(
                             onClick = { webViewRef?.goForward() },
                             enabled = canGoForward,
-                            modifier = Modifier.size(36.dp)
+                            modifier = Modifier.size(32.dp)
                         ) {
                             Icon(
                                 imageVector = Icons.AutoMirrored.Rounded.ArrowForward,
                                 contentDescription = "앞으로",
                                 tint = if (canGoForward) AppTheme.colors.textPrimary else AppTheme.colors.textTertiary.copy(alpha = 0.4f),
-                                modifier = Modifier.size(20.dp)
+                                modifier = Modifier.size(19.dp)
                             )
                         }
 
@@ -504,6 +538,26 @@ class WebProfileActivity : FragmentActivity() {
                         }
 
                         IconButton(
+                            onClick = { showAdBlockSheet = true },
+                            modifier = Modifier.size(32.dp)
+                        ) {
+                            Icon(
+                                imageVector = if (isAdBlockActiveOnSite) {
+                                    Icons.Rounded.GppGood
+                                } else {
+                                    Icons.Rounded.GppMaybe
+                                },
+                                contentDescription = "광고 차단 설정",
+                                tint = if (isAdBlockActiveOnSite) {
+                                    AppTheme.colors.accent
+                                } else {
+                                    AppTheme.colors.textTertiary
+                                },
+                                modifier = Modifier.size(19.dp)
+                            )
+                        }
+
+                        IconButton(
                             onClick = {
                                 desktopMode = !desktopMode
                                 webViewRef?.let { wv ->
@@ -511,49 +565,49 @@ class WebProfileActivity : FragmentActivity() {
                                     wv.reload()
                                 }
                             },
-                            modifier = Modifier.size(36.dp)
+                            modifier = Modifier.size(32.dp)
                         ) {
                             Icon(
                                 imageVector = if (desktopMode) Icons.Rounded.Computer else Icons.Rounded.PhoneAndroid,
                                 contentDescription = if (desktopMode) "데스크톱 모드" else "모바일 모드",
                                 tint = if (desktopMode) AppTheme.colors.accent else AppTheme.colors.textSecondary,
-                                modifier = Modifier.size(20.dp)
+                                modifier = Modifier.size(19.dp)
                             )
                         }
 
                         IconButton(
                             onClick = { webViewRef?.reload() },
-                            modifier = Modifier.size(36.dp)
+                            modifier = Modifier.size(32.dp)
                         ) {
                             Icon(
                                 imageVector = Icons.Rounded.Refresh,
                                 contentDescription = "새로고침",
-                                tint = AppTheme.colors.textSecondary,
-                                modifier = Modifier.size(20.dp)
-                            )
-                        }
-
-                        IconButton(
-                            onClick = onPinShortcut,
-                            modifier = Modifier.size(36.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.PushPin,
-                                contentDescription = "홈 화면 고정",
                                 tint = AppTheme.colors.textSecondary,
                                 modifier = Modifier.size(19.dp)
                             )
                         }
 
                         IconButton(
+                            onClick = onPinShortcut,
+                            modifier = Modifier.size(32.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.PushPin,
+                                contentDescription = "홈 화면 고정",
+                                tint = AppTheme.colors.textSecondary,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+
+                        IconButton(
                             onClick = onClose,
-                            modifier = Modifier.size(36.dp)
+                            modifier = Modifier.size(32.dp)
                         ) {
                             Icon(
                                 imageVector = Icons.Rounded.Close,
                                 contentDescription = "닫기",
                                 tint = AppTheme.colors.textSecondary,
-                                modifier = Modifier.size(20.dp)
+                                modifier = Modifier.size(19.dp)
                             )
                         }
                     }
@@ -599,6 +653,7 @@ class WebProfileActivity : FragmentActivity() {
                     var initialLoadFinished = false
                     isAwaitingInitialScrollRestore = pendingRestoreScroll != null
                     latestVisitedUrl = initialUrl
+                    currentPageUrlForAdBlock = initialUrl
                     latestScrollX = restoredState?.scrollX ?: 0
                     latestScrollY = restoredState?.scrollY ?: 0
 
@@ -692,6 +747,23 @@ class WebProfileActivity : FragmentActivity() {
                         }
 
                         webViewClient = object : WebViewClient() {
+                            override fun shouldInterceptRequest(
+                                view: WebView?,
+                                request: WebResourceRequest?
+                            ): WebResourceResponse? {
+                                val reqUrl = request?.url?.toString() ?: return null
+                                if (adBlockManager.shouldBlock(
+                                        requestUrl = reqUrl,
+                                        pageUrl = currentPageUrlForAdBlock,
+                                        isMainFrame = request.isForMainFrame
+                                    )
+                                ) {
+                                    view?.post { blockedAdsCount++ }
+                                    return adBlockManager.createEmptyBlockedResponse()
+                                }
+                                return super.shouldInterceptRequest(view, request)
+                            }
+
                             override fun shouldOverrideUrlLoading(
                                 view: WebView?,
                                 request: WebResourceRequest?
@@ -703,6 +775,7 @@ class WebProfileActivity : FragmentActivity() {
 
                             override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
                                 isLoading = true
+                                blockedAdsCount = 0
                                 if (initialLoadFinished) {
                                     pendingRestoreScroll = null
                                     isAwaitingInitialScrollRestore = false
@@ -710,6 +783,7 @@ class WebProfileActivity : FragmentActivity() {
                                 if (!url.isNullOrBlank() && isAllowedWebUrl(url)) {
                                     currentUrl = url
                                     latestVisitedUrl = url
+                                    currentPageUrlForAdBlock = url
                                 }
                                 canGoBack = view?.canGoBack() == true
                                 canGoForward = view?.canGoForward() == true
@@ -731,6 +805,7 @@ class WebProfileActivity : FragmentActivity() {
                                 if (!url.isNullOrBlank() && isAllowedWebUrl(url)) {
                                     currentUrl = url
                                     latestVisitedUrl = url
+                                    currentPageUrlForAdBlock = url
                                     if (!isAwaitingInitialScrollRestore) {
                                         navigationStateStore.saveState(
                                             profileKey = profile.profileKey,
@@ -750,6 +825,7 @@ class WebProfileActivity : FragmentActivity() {
                                 if (!url.isNullOrBlank() && isAllowedWebUrl(url)) {
                                     currentUrl = url
                                     latestVisitedUrl = url
+                                    currentPageUrlForAdBlock = url
                                 }
                                 canGoBack = view?.canGoBack() == true
                                 canGoForward = view?.canGoForward() == true
@@ -812,6 +888,129 @@ class WebProfileActivity : FragmentActivity() {
                     view.destroy()
                 }
             )
+        }
+
+        if (showAdBlockSheet) {
+            ModalBottomSheet(
+                onDismissRequest = { showAdBlockSheet = false },
+                sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+                containerColor = AppTheme.colors.surface,
+                shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
+                dragHandle = { AppleSheetHandle() }
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .navigationBarsPadding()
+                        .padding(horizontal = 22.dp, vertical = 8.dp),
+                    verticalArrangement = Arrangement.spacedBy(14.dp)
+                ) {
+                    Text(
+                        text = currentHost ?: profile.displayName,
+                        style = MaterialTheme.typography.titleLarge,
+                        color = AppTheme.colors.textPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+
+                    val statusSubtitle = when {
+                        !adBlockState.enabled -> "전체 웹 광고 차단이 꺼져 있어요."
+                        isSiteAllowlisted -> "이 사이트는 예외 허용 목록에 등록되어 있어요."
+                        else -> "이 페이지에서 광고·추적기 ${blockedAdsCount}건을 차단했어요. (규칙 %,d개)".format(
+                            adBlockState.totalRuleCount
+                        )
+                    }
+                    Text(
+                        text = statusSubtitle,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = AppTheme.colors.textSecondary
+                    )
+
+                    if (adBlockState.enabled && currentHost != null) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(16.dp))
+                                .background(AppTheme.colors.inputBackground)
+                                .padding(horizontal = 16.dp, vertical = 14.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "이 사이트에서 광고 차단",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    color = AppTheme.colors.textPrimary
+                                )
+                                Text(
+                                    text = "로그인·결제 화면이 깨지면 끌 수 있어요",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = AppTheme.colors.textSecondary
+                                )
+                            }
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Switch(
+                                checked = !isSiteAllowlisted,
+                                onCheckedChange = { enableForSite ->
+                                    adBlockManager.setSiteAllowlisted(currentHost, allowlisted = !enableForSite)
+                                    blockedAdsCount = 0
+                                    webViewRef?.reload()
+                                    val msg = if (enableForSite) {
+                                        "'$currentHost'에서 광고 차단을 다시 켰습니다."
+                                    } else {
+                                        "'$currentHost'을(를) 예외 허용 사이트에 추가했습니다."
+                                    }
+                                    Toast.makeText(this@WebProfileActivity, msg, Toast.LENGTH_SHORT).show()
+                                },
+                                colors = SwitchDefaults.colors(
+                                    checkedThumbColor = Color.White,
+                                    checkedTrackColor = AppTheme.colors.accent
+                                )
+                            )
+                        }
+                    } else if (!adBlockState.enabled) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(16.dp))
+                                .background(AppTheme.colors.inputBackground)
+                                .padding(horizontal = 16.dp, vertical = 14.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "웹 컨테이너 광고 차단",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    color = AppTheme.colors.textPrimary
+                                )
+                                Text(
+                                    text = "전체 광고 차단을 켜고 페이지를 새로고침해요",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = AppTheme.colors.textSecondary
+                                )
+                            }
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Switch(
+                                checked = false,
+                                onCheckedChange = { turnOn ->
+                                    if (turnOn) {
+                                        adBlockManager.setEnabled(true)
+                                        blockedAdsCount = 0
+                                        webViewRef?.reload()
+                                    }
+                                },
+                                colors = SwitchDefaults.colors(
+                                    checkedThumbColor = Color.White,
+                                    checkedTrackColor = AppTheme.colors.accent
+                                )
+                            )
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.height(6.dp))
+                }
+            }
         }
     }
 

@@ -23,6 +23,7 @@ import com.multiclone.app.engine.apk.InstallEvent
 import com.multiclone.app.engine.apk.InstallEventBus
 import com.multiclone.app.engine.security.PrivacyPreferences
 import com.multiclone.app.engine.update.UpdateCheckResult
+import com.multiclone.app.engine.web.adblock.AdBlockUiState
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -115,6 +116,7 @@ class MultiCloneViewModel(
 
     val privacyPreferences: StateFlow<PrivacyPreferences> = container.privacyConfigStore.preferences
     val isAppUnlocked: StateFlow<Boolean> = container.appLockSessionTracker.isUnlocked
+    val adBlockState: StateFlow<AdBlockUiState> = container.adBlockManager.state
 
     private val _toastMessages = MutableSharedFlow<String>(extraBufferCapacity = 8)
     val toastMessages: SharedFlow<String> = _toastMessages.asSharedFlow()
@@ -853,6 +855,25 @@ class MultiCloneViewModel(
             val mb = bytes / (1024.0 * 1024.0)
             _toastMessages.tryEmit("임시 캐시 %.2f MB를 정리했습니다.".format(mb))
         }
+    }
+
+    fun setAdBlockEnabled(enabled: Boolean) {
+        container.adBlockManager.setEnabled(enabled)
+        _toastMessages.tryEmit(
+            if (enabled) "웹 컨테이너 광고 차단을 켰습니다." else "웹 컨테이너 광고 차단을 껐습니다."
+        )
+    }
+
+    fun updateAdBlockFilters() {
+        viewModelScope.launch {
+            val result = container.adBlockManager.updateRemoteFilters()
+            _toastMessages.tryEmit(result.message)
+        }
+    }
+
+    fun removeAdBlockAllowlistedHost(host: String) {
+        container.adBlockManager.removeAllowlistedHost(host)
+        _toastMessages.tryEmit("'$host' 사이트 예외를 해제했습니다.")
     }
 
     class Factory(private val container: AppContainer) : ViewModelProvider.Factory {

@@ -27,6 +27,7 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -45,6 +46,10 @@ import androidx.compose.ui.unit.dp
 import com.multiclone.app.domain.model.UpdateStatus
 import com.multiclone.app.domain.model.UpdateUiState
 import com.multiclone.app.engine.security.PrivacyPreferences
+import com.multiclone.app.engine.web.adblock.AdBlockUiState
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 import com.multiclone.app.ui.components.AppleChevron
 import com.multiclone.app.ui.components.AppleGroupedSurface
 import com.multiclone.app.ui.components.AppleLargeHeader
@@ -64,6 +69,7 @@ fun SettingsScreen(
     settingsState: SettingsState,
     updateState: UpdateUiState,
     privacyPreferences: PrivacyPreferences,
+    adBlockState: AdBlockUiState,
     onOpenInstallPermissionSettings: () -> Unit,
     onCheckForUpdates: () -> Unit,
     onOpenUpdateDialog: () -> Unit,
@@ -73,12 +79,16 @@ fun SettingsScreen(
     onToggleAutoCheck: (Boolean) -> Unit,
     onToggleSecureWindow: (Boolean) -> Unit,
     onToggleBiometricLock: (Boolean) -> Unit,
+    onToggleAdBlock: (Boolean) -> Unit,
+    onUpdateAdBlockFilters: () -> Unit,
+    onRemoveAdBlockAllowlistHost: (String) -> Unit,
     onRegenerateSigningKey: () -> Unit,
     onClearWorkCache: () -> Unit,
     onRefresh: () -> Unit
 ) {
     var showGitHubConfigSheet by remember { mutableStateOf(false) }
     var showSigningKeySheet by remember { mutableStateOf(false) }
+    var showAdBlockAllowlistSheet by remember { mutableStateOf(false) }
     var repoSlugInput by remember { mutableStateOf(updateState.repoSlug) }
     var tokenInput by remember { mutableStateOf("") }
 
@@ -315,7 +325,72 @@ fun SettingsScreen(
             }
         }
 
-        // 섹션 3: 프라이버시 · 보안 및 저장 공간
+        // 섹션 3: 웹 광고 차단
+        item {
+            Column(modifier = Modifier.padding(horizontal = 20.dp)) {
+                Text(
+                    text = "웹 광고 차단",
+                    style = MaterialTheme.typography.titleLarge,
+                    color = AppTheme.colors.textPrimary,
+                    modifier = Modifier.padding(horizontal = 4.dp)
+                )
+                Spacer(modifier = Modifier.height(10.dp))
+
+                val lastUpdatedText = remember(adBlockState.lastUpdatedMillis) {
+                    if (adBlockState.lastUpdatedMillis > 0L) {
+                        SimpleDateFormat("MM/dd HH:mm", Locale.getDefault())
+                            .format(Date(adBlockState.lastUpdatedMillis))
+                    } else {
+                        null
+                    }
+                }
+                val filterSubtitle = buildString {
+                    append("도메인 규칙 %,d개 적용".format(adBlockState.totalRuleCount))
+                    if (lastUpdatedText != null) {
+                        append(" · 최근 갱신 $lastUpdatedText")
+                    } else {
+                        append(" · AdGuard DNS / List-KR 지원")
+                    }
+                }
+
+                AppleGroupedSurface {
+                    SettingsSwitchRow(
+                        title = "웹 컨테이너 광고 차단",
+                        subtitle = "웹 프로필 내 광고·추적기 요청을 차단해요",
+                        checked = adBlockState.enabled,
+                        onCheckedChange = onToggleAdBlock
+                    )
+                    TossHairlineDivider(startIndent = 20.dp)
+                    SettingsListRow(
+                        title = "공개 필터 목록 업데이트",
+                        subtitle = if (adBlockState.isUpdating) {
+                            "AdGuard DNS · List-KR 필터를 내려받는 중..."
+                        } else {
+                            filterSubtitle
+                        },
+                        trailingValue = if (adBlockState.isUpdating) "진행 중" else "업데이트",
+                        trailingColor = if (adBlockState.isUpdating) {
+                            AppTheme.colors.textTertiary
+                        } else {
+                            AppTheme.colors.accent
+                        },
+                        showChevron = !adBlockState.isUpdating,
+                        onClick = if (adBlockState.isUpdating) null else onUpdateAdBlockFilters
+                    )
+                    TossHairlineDivider(startIndent = 20.dp)
+                    SettingsListRow(
+                        title = "예외 허용 사이트",
+                        subtitle = "광고 차단을 꺼 둔 사이트 목록을 관리해요",
+                        trailingValue = "${adBlockState.allowlistedHosts.size}개",
+                        trailingColor = AppTheme.colors.textSecondary,
+                        showChevron = true,
+                        onClick = { showAdBlockAllowlistSheet = true }
+                    )
+                }
+            }
+        }
+
+        // 섹션 4: 프라이버시 · 보안 및 저장 공간
         item {
             Column(modifier = Modifier.padding(horizontal = 20.dp)) {
                 Text(
@@ -429,6 +504,81 @@ fun SettingsScreen(
                         },
                         modifier = Modifier.fillMaxWidth()
                     )
+                }
+
+                Spacer(modifier = Modifier.height(6.dp))
+            }
+        }
+    }
+
+    // 예외 허용 사이트 관리 바텀시트
+    if (showAdBlockAllowlistSheet) {
+        ModalBottomSheet(
+            onDismissRequest = { showAdBlockAllowlistSheet = false },
+            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+            containerColor = AppTheme.colors.surface,
+            shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
+            dragHandle = { AppleSheetHandle() }
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .navigationBarsPadding()
+                    .padding(horizontal = 22.dp, vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Text(
+                    text = "예외 허용 사이트",
+                    style = MaterialTheme.typography.titleLarge,
+                    color = AppTheme.colors.textPrimary
+                )
+                Text(
+                    text = "웹 프로필 상단의 방패 아이콘에서 사이트별로 광고 차단을 끌 수 있어요.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = AppTheme.colors.textSecondary
+                )
+
+                if (adBlockState.allowlistedHosts.isEmpty()) {
+                    Text(
+                        text = "예외로 등록된 사이트가 없어요.",
+                        style = MaterialTheme.typography.bodyLarge,
+                        color = AppTheme.colors.textTertiary,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(AppTheme.colors.inputBackground)
+                            .padding(16.dp)
+                    )
+                } else {
+                    AppleGroupedSurface {
+                        adBlockState.allowlistedHosts.forEachIndexed { index, host ->
+                            if (index > 0) {
+                                TossHairlineDivider(startIndent = 16.dp)
+                            }
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 16.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = host,
+                                    style = MaterialTheme.typography.bodyLarge,
+                                    color = AppTheme.colors.textPrimary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                TextButton(onClick = { onRemoveAdBlockAllowlistHost(host) }) {
+                                    Text(
+                                        text = "해제",
+                                        style = MaterialTheme.typography.labelLarge,
+                                        color = AppTheme.colors.danger
+                                    )
+                                }
+                            }
+                        }
+                    }
                 }
 
                 Spacer(modifier = Modifier.height(6.dp))

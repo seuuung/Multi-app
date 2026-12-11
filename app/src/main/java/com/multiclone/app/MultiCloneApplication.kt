@@ -18,6 +18,7 @@ import com.multiclone.app.engine.update.UpdateConfigStore
 import com.multiclone.app.engine.web.WebNavigationStateStore
 import com.multiclone.app.engine.web.WebProfileManager
 import com.multiclone.app.engine.web.WebShortcutManager
+import com.multiclone.app.engine.web.adblock.AdBlockManager
 import com.multiclone.app.engine.workprofile.WorkProfileManager
 
 class AppContainer(application: Application) {
@@ -40,6 +41,7 @@ class AppContainer(application: Application) {
     val webProfileManager = WebProfileManager()
     val webShortcutManager = WebShortcutManager(application)
     val webNavigationStateStore = WebNavigationStateStore(application)
+    val adBlockManager = AdBlockManager(application)
 
     val updateConfigStore = UpdateConfigStore(application)
     val appUpdateManager = AppUpdateManager(

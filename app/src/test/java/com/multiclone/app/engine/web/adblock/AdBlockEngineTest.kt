@@ -1,0 +1,116 @@
+package com.multiclone.app.engine.web.adblock
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import java.io.StringReader
+
+class AdBlockEngineTest {
+
+    @Test
+    fun parsesHostsAndAdGuardDomainAndExceptionRules() {
+        val sample = """
+            ! Title: Sample Filter
+            # Comment line
+            0.0.0.0 doubleclick.net
+            127.0.0.1 ad.daum.net # inline comment
+            0.0.0.0 localhost
+            ||googlesyndication.com^
+            ||ad.naver.com^${'$'}third-party
+            @@||allowed.doubleclick.net^
+            ||example.com/banner.js
+            ||scoped.ad.net^${'$'}domain=news.com
+            example.com##.ad-banner
+            criteo.net
+        """.trimIndent()
+
+        val parsed = AdBlockFilterParser.parse(StringReader(sample))
+
+        assertTrue("doubleclick.net" in parsed.blockedDomains)
+        assertTrue("ad.daum.net" in parsed.blockedDomains)
+        assertTrue("googlesyndication.com" in parsed.blockedDomains)
+        assertTrue("ad.naver.com" in parsed.blockedDomains)
+        assertTrue("criteo.net" in parsed.blockedDomains)
+
+        // localhost, 경로 포함 규칙, 특정 사이트 한정 규칙, CSS 화장 필터는 제외
+        assertFalse("localhost" in parsed.blockedDomains)
+        assertFalse("example.com" in parsed.blockedDomains)
+        assertFalse("scoped.ad.net" in parsed.blockedDomains)
+
+        // 예외 규칙은 exceptionDomains에 저장
+        assertTrue("allowed.doubleclick.net" in parsed.exceptionDomains)
+    }
+
+    @Test
+    fun blocksSubdomainsWhileRespectingMainFrameExceptionsAndAllowlist() {
+        val matcher = AdBlockRuleMatcher(
+            blockedDomains = setOf("doubleclick.net", "ad.naver.com", "criteo.com"),
+            exceptionDomains = setOf("safe.doubleclick.net")
+        )
+
+        // 일반 하위 리소스 광고 요청은 차단
+        assertTrue(
+            matcher.shouldBlockRequest(
+                requestUrl = "https://stats.g.doubleclick.net/collect",
+                pageUrl = "https://m.naver.com/article",
+                isMainFrame = false,
+                enabled = true,
+                userAllowlistedHosts = emptySet()
+            )
+        )
+
+        // 전역 꺼짐 상태에서는 차단하지 않음
+        assertFalse(
+            matcher.shouldBlockRequest(
+                requestUrl = "https://stats.g.doubleclick.net/collect",
+                pageUrl = "https://m.naver.com/article",
+                isMainFrame = false,
+                enabled = false,
+                userAllowlistedHosts = emptySet()
+            )
+        )
+
+        // 메인 프레임 문서는 절대 차단하지 않음
+        assertFalse(
+            matcher.shouldBlockRequest(
+                requestUrl = "https://ad.naver.com/",
+                pageUrl = "https://ad.naver.com/",
+                isMainFrame = true,
+                enabled = true,
+                userAllowlistedHosts = emptySet()
+            )
+        )
+
+        // 업스트림 예외 규칙(@@||...) 일치 시 허용
+        assertFalse(
+            matcher.shouldBlockRequest(
+                requestUrl = "https://safe.doubleclick.net/sdk.js",
+                pageUrl = "https://m.naver.com/article",
+                isMainFrame = false,
+                enabled = true,
+                userAllowlistedHosts = emptySet()
+            )
+        )
+
+        // 현재 페이지가 사용자 예외 허용 사이트면 모든 광고 요청 허용
+        assertFalse(
+            matcher.shouldBlockRequest(
+                requestUrl = "https://bid.criteo.com/ad.js",
+                pageUrl = "https://blog.example.com/post/1",
+                isMainFrame = false,
+                enabled = true,
+                userAllowlistedHosts = setOf("example.com")
+            )
+        )
+    }
+
+    @Test
+    fun extractsAndNormalizesHostsSafely() {
+        assertEquals("naver.com", AdBlockFilterParser.extractHost("https://www.naver.com/news"))
+        assertEquals("m.daum.net", AdBlockFilterParser.extractHost("http://M.DAUM.NET:8080/test"))
+        assertNull(AdBlockFilterParser.extractHost("javascript:alert(1)"))
+        assertNull(AdBlockFilterParser.extractHost("about:blank"))
+    }
+}

@@ -287,6 +287,7 @@ private fun MultiCloneRoot(
     val updateState by viewModel.updateState.collectAsStateWithLifecycle()
     val workProfileState by viewModel.workProfileState.collectAsStateWithLifecycle()
     val privacyPreferences by viewModel.privacyPreferences.collectAsStateWithLifecycle()
+    val adBlockState by viewModel.adBlockState.collectAsStateWithLifecycle()
 
     LaunchedEffect(Unit) {
         viewModel.toastMessages.collect { onShowToast(it) }
@@ -386,6 +387,7 @@ private fun MultiCloneRoot(
                     settingsState = settingsState,
                     updateState = updateState,
                     privacyPreferences = privacyPreferences,
+                    adBlockState = adBlockState,
                     onOpenInstallPermissionSettings = onOpenInstallPermissionSettings,
                     onCheckForUpdates = { viewModel.checkForUpdates(silentIfUpToDateOrError = false) },
                     onOpenUpdateDialog = viewModel::openUpdateDialog,
@@ -395,6 +397,9 @@ private fun MultiCloneRoot(
                     onToggleAutoCheck = viewModel::setAutoCheckOnStartup,
                     onToggleSecureWindow = viewModel::setSecureWindowEnabled,
                     onToggleBiometricLock = onToggleBiometricLock,
+                    onToggleAdBlock = viewModel::setAdBlockEnabled,
+                    onUpdateAdBlockFilters = viewModel::updateAdBlockFilters,
+                    onRemoveAdBlockAllowlistHost = viewModel::removeAdBlockAllowlistedHost,
                     onRegenerateSigningKey = viewModel::regenerateSigningKey,
                     onClearWorkCache = viewModel::clearWorkCache,
                     onRefresh = viewModel::refreshSettings
