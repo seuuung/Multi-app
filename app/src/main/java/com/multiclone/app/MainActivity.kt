@@ -120,6 +120,7 @@ class MainActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         viewModel.refreshSettings()
+        viewModel.refreshClonedAppStatuses()
     }
 
     private fun launchInstalledApp(packageName: String) {
@@ -169,6 +170,9 @@ private fun MultiCloneRoot(
     val cloneProgress by viewModel.cloneProgress.collectAsStateWithLifecycle()
     val renameDraft by viewModel.renameDraft.collectAsStateWithLifecycle()
     val renameProgress by viewModel.renameProgress.collectAsStateWithLifecycle()
+    val clonedAppStatuses by viewModel.clonedAppStatuses.collectAsStateWithLifecycle()
+    val syncDraft by viewModel.syncDraft.collectAsStateWithLifecycle()
+    val syncProgress by viewModel.syncProgress.collectAsStateWithLifecycle()
     val settingsState by viewModel.settingsState.collectAsStateWithLifecycle()
     val updateState by viewModel.updateState.collectAsStateWithLifecycle()
 
@@ -198,13 +202,19 @@ private fun MultiCloneRoot(
                 MainTab.HOME -> HomeScreen(
                     modifier = Modifier.padding(bottom = innerPadding.calculateBottomPadding()),
                     clonedApps = clonedApps,
+                    clonedAppStatuses = clonedAppStatuses,
                     webProfiles = webProfiles,
                     isMultiProfileSupported = settingsState.isMultiProfileSupported,
                     canInstallPackages = settingsState.canInstallPackages,
                     renameDraft = renameDraft,
                     renameProgress = renameProgress,
+                    syncDraft = syncDraft,
+                    syncProgress = syncProgress,
                     isCloneInstalled = viewModel::isCloneInstalled,
                     onLaunchClonedApp = onLaunchInstalledPackage,
+                    onOpenSyncClonedApp = viewModel::openSyncClonedApp,
+                    onConfirmSyncClonedApp = viewModel::startSyncClonedApp,
+                    onDismissSyncDraft = viewModel::dismissSyncDraft,
                     onOpenRenameClonedApp = viewModel::openRenameClonedApp,
                     onUpdateRenameName = viewModel::updateRenameDraftName,
                     onConfirmRenameClonedApp = viewModel::startRenameClonedApp,

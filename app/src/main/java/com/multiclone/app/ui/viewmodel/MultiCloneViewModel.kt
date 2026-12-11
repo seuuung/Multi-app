@@ -10,6 +10,7 @@ import com.multiclone.app.data.local.ClonedAppEntity
 import com.multiclone.app.domain.model.CloneConfig
 import com.multiclone.app.domain.model.CloneProgress
 import com.multiclone.app.domain.model.CloneStage
+import com.multiclone.app.domain.model.ClonedAppRuntimeStatus
 import com.multiclone.app.domain.model.CompatibilityReport
 import com.multiclone.app.domain.model.InstalledAppInfo
 import com.multiclone.app.domain.model.UpdateStatus
@@ -43,6 +44,11 @@ data class SelectedCloneDraft(
 data class RenameCloneDraft(
     val clonedApp: ClonedAppEntity,
     val newAppName: String
+)
+
+data class SyncCloneDraft(
+    val clonedApp: ClonedAppEntity,
+    val status: ClonedAppRuntimeStatus
 )
 
 data class SettingsState(
@@ -85,6 +91,15 @@ class MultiCloneViewModel(
     private val _renameProgress = MutableStateFlow(CloneProgress())
     val renameProgress: StateFlow<CloneProgress> = _renameProgress.asStateFlow()
 
+    private val _clonedAppStatuses = MutableStateFlow<Map<String, ClonedAppRuntimeStatus>>(emptyMap())
+    val clonedAppStatuses: StateFlow<Map<String, ClonedAppRuntimeStatus>> = _clonedAppStatuses.asStateFlow()
+
+    private val _syncDraft = MutableStateFlow<SyncCloneDraft?>(null)
+    val syncDraft: StateFlow<SyncCloneDraft?> = _syncDraft.asStateFlow()
+
+    private val _syncProgress = MutableStateFlow(CloneProgress())
+    val syncProgress: StateFlow<CloneProgress> = _syncProgress.asStateFlow()
+
     private val _settingsState = MutableStateFlow(SettingsState())
     val settingsState: StateFlow<SettingsState> = _settingsState.asStateFlow()
 
@@ -99,13 +114,36 @@ class MultiCloneViewModel(
 
     private var pendingCloneMetadata: Pair<InstalledAppInfo, CloneConfig>? = null
     private var pendingRenameMetadata: Pair<ClonedAppEntity, String>? = null
+    private var pendingSyncMetadata: Pair<ClonedAppEntity, InstalledAppInfo>? = null
 
     init {
         loadInstalledApps()
         refreshSettings()
         observeInstallEvents()
+        observeClonedAppStatuses()
         if (container.updateConfigStore.isAutoCheckEnabled()) {
             checkForUpdates(silentIfUpToDateOrError = true)
+        }
+    }
+
+    private fun observeClonedAppStatuses() {
+        viewModelScope.launch {
+            clonedApps.collect { list ->
+                refreshClonedAppStatuses(list)
+            }
+        }
+    }
+
+    fun refreshClonedAppStatuses(list: List<ClonedAppEntity> = clonedApps.value) {
+        viewModelScope.launch {
+            val map = buildMap {
+                for (item in list) {
+                    val cloneInfo = container.installedAppsRepository.getInstalledApp(item.targetPackageName)
+                    val sourceInfo = container.installedAppsRepository.getInstalledApp(item.sourcePackageName)
+                    put(item.targetPackageName, ClonedAppRuntimeStatus.resolve(cloneInfo, sourceInfo))
+                }
+            }
+            _clonedAppStatuses.value = map
         }
     }
 
@@ -139,6 +177,26 @@ class MultiCloneViewModel(
                                 )
                             }
                             _toastMessages.tryEmit("MultiClone 업데이트가 완료되었습니다.")
+                            return@collect
+                        }
+
+                        val pendingSync = pendingSyncMetadata
+                        if (pendingSync != null && pendingSync.first.targetPackageName == event.targetPackageName) {
+                            val (entity, latestSource) = pendingSync
+                            container.clonedAppRepository.saveClonedApp(
+                                entity.copy(
+                                    versionName = latestSource.versionName,
+                                    isSplitApk = latestSource.isSplitApk
+                                )
+                            )
+                            pendingSyncMetadata = null
+                            _syncProgress.value = CloneProgress(
+                                stage = CloneStage.COMPLETED,
+                                progressFraction = 1f,
+                                message = "원본 최신 버전(v${latestSource.versionName})으로 업데이트되었습니다."
+                            )
+                            refreshClonedAppStatuses()
+                            _toastMessages.tryEmit("복제 앱이 v${latestSource.versionName}(으)로 업데이트되었습니다.")
                             return@collect
                         }
 
@@ -191,6 +249,18 @@ class MultiCloneViewModel(
                                     errorMessage = event.message
                                 )
                             }
+                            return@collect
+                        }
+
+                        val pendingSync = pendingSyncMetadata
+                        if (pendingSync != null && pendingSync.first.targetPackageName == event.targetPackageName) {
+                            pendingSyncMetadata = null
+                            _syncProgress.value = CloneProgress(
+                                stage = CloneStage.FAILED,
+                                progressFraction = 0f,
+                                message = "복제 앱 업데이트 설치 실패",
+                                errorDetail = event.message
+                            )
                             return@collect
                         }
 
@@ -457,6 +527,58 @@ class MultiCloneViewModel(
     fun deleteClonedRecord(id: Long) {
         viewModelScope.launch {
             container.clonedAppRepository.removeRecord(id)
+        }
+    }
+
+    fun openSyncClonedApp(cloned: ClonedAppEntity) {
+        val status = _clonedAppStatuses.value[cloned.targetPackageName]
+            ?: ClonedAppRuntimeStatus(isCloneInstalled = true, isSourceInstalled = false)
+        _syncDraft.value = SyncCloneDraft(clonedApp = cloned, status = status)
+        _syncProgress.value = CloneProgress()
+    }
+
+    fun dismissSyncDraft() {
+        _syncDraft.value = null
+        _syncProgress.value = CloneProgress()
+    }
+
+    fun startSyncClonedApp() {
+        val draft = _syncDraft.value ?: return
+        viewModelScope.launch {
+            val latestSource = container.installedAppsRepository.getInstalledApp(draft.clonedApp.sourcePackageName)
+            val installedClone = container.installedAppsRepository.getInstalledApp(draft.clonedApp.targetPackageName)
+
+            if (latestSource == null) {
+                _syncProgress.value = CloneProgress(
+                    stage = CloneStage.FAILED,
+                    progressFraction = 0f,
+                    message = "기기에 원본 앱이 설치되어 있지 않습니다.",
+                    errorDetail = "Play Store에서 원본 앱(${draft.clonedApp.sourcePackageName})을 먼저 설치·업데이트해 주세요."
+                )
+                return@launch
+            }
+            if (installedClone == null) {
+                _syncProgress.value = CloneProgress(
+                    stage = CloneStage.FAILED,
+                    progressFraction = 0f,
+                    message = "복제된 앱을 기기에서 찾을 수 없습니다.",
+                    errorDetail = "${draft.clonedApp.targetPackageName} 패키지가 설치되어 있지 않습니다."
+                )
+                return@launch
+            }
+
+            pendingSyncMetadata = draft.clonedApp to latestSource
+            container.apkClonerEngine.updateCloneFromLatestSource(
+                latestSourceApp = latestSource,
+                installedCloneApp = installedClone,
+                targetAppName = draft.clonedApp.targetAppName,
+                cloneIndex = draft.clonedApp.cloneIndex
+            ).collect { progress ->
+                _syncProgress.value = progress
+                if (progress.stage == CloneStage.FAILED) {
+                    pendingSyncMetadata = null
+                }
+            }
         }
     }
 

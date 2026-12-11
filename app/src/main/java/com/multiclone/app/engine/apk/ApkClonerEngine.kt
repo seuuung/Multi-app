@@ -247,6 +247,37 @@ class ApkClonerEngine(
         }
     }.flowOn(Dispatchers.IO)
 
+    /**
+     * 원본 앱의 최신 APK를 기존 복제 패키지명·사용자 지정 이름·동일 로컬 서명 키로 다시 패치해
+     * 기존 복제 앱의 데이터를 유지한 채 최신 버전으로 덮어쓰기 업데이트합니다.
+     */
+    fun updateCloneFromLatestSource(
+        latestSourceApp: InstalledAppInfo,
+        installedCloneApp: InstalledAppInfo,
+        targetAppName: String,
+        cloneIndex: Int
+    ): Flow<CloneProgress> {
+        if (latestSourceApp.versionCode < installedCloneApp.versionCode) {
+            return flow {
+                emit(
+                    CloneProgress(
+                        stage = CloneStage.FAILED,
+                        progressFraction = 0f,
+                        message = "원본 앱 버전이 현재 복제 앱보다 낮아 업데이트할 수 없습니다.",
+                        errorDetail = "원본(code ${latestSourceApp.versionCode}) < 복제본(code ${installedCloneApp.versionCode})"
+                    )
+                )
+            }
+        }
+        val config = CloneConfig(
+            sourcePackageName = latestSourceApp.packageName,
+            targetPackageName = installedCloneApp.packageName,
+            targetAppName = targetAppName.ifBlank { latestSourceApp.appName },
+            cloneIndex = cloneIndex
+        )
+        return cloneAndInstall(latestSourceApp, config)
+    }
+
     fun clearAllWorkCache(): Long {
         val root = File(context.cacheDir, "clone_work")
         if (!root.exists()) return 0L
