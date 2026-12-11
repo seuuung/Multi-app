@@ -16,6 +16,7 @@ import java.io.File
 import java.io.InputStreamReader
 import java.net.InetAddress
 import java.net.ServerSocket
+import java.security.MessageDigest
 import java.util.concurrent.Executors
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
@@ -83,6 +84,7 @@ class GitHubReleaseClientTest {
                         writeResponse(out, 404, "Not Found", body = """{"message":"Not Found"}""".toByteArray())
                         return
                     }
+                    val expectedSha = sha256Hex(sampleApkBytes)
                     val payload = """
                         {
                           "tag_name": "v1.0.2",
@@ -95,6 +97,7 @@ class GitHubReleaseClientTest {
                               "id": 999,
                               "name": "MultiClone-v1.0.2-release.apk",
                               "size": ${sampleApkBytes.size},
+                              "digest": "sha256:$expectedSha",
                               "url": "$baseUrl/repos/seuuung/Multi-app/releases/assets/999",
                               "browser_download_url": "https://github.com/seuuung/Multi-app/releases/download/v1.0.2/MultiClone-v1.0.2-release.apk"
                             }
@@ -191,6 +194,59 @@ class GitHubReleaseClientTest {
         assertTrue(outFile.exists())
         assertEquals(sampleApkBytes.size.toLong(), outFile.length())
         assertEquals(1f, lastProgress, 0.001f)
+    }
+
+    @Test
+    fun tamperedSha256Digest_failsValidationAndDeletesTempFile() = runTest {
+        val client = GitHubReleaseClient(apiBaseUrl = baseUrl, requireHttps = false)
+        val release = client.fetchLatestRelease(repoSlug = "seuuung/Multi-app", token = "secret_pat_123")
+        val tamperedAsset = release.apkAsset!!.copy(
+            sha256Digest = "0".repeat(64)
+        )
+        val outFile = File(tempFolder.root, "tampered.apk")
+        var thrown: GitHubUpdateException? = null
+        try {
+            client.downloadReleaseApk(
+                asset = tamperedAsset,
+                token = "secret_pat_123",
+                destinationFile = outFile,
+                onProgress = {}
+            )
+        } catch (e: GitHubUpdateException) {
+            thrown = e
+        }
+        assertNotNull(thrown)
+        assertTrue(thrown!!.message!!.contains("SHA-256"))
+        assertTrue(!outFile.exists())
+    }
+
+    @Test
+    fun requireHttps_blocksInsecureHttpDownloadUrl() = runTest {
+        val client = GitHubReleaseClient(apiBaseUrl = baseUrl, requireHttps = true)
+        val insecureAsset = com.multiclone.app.domain.model.ReleaseAssetInfo(
+            id = 1L,
+            name = "test.apk",
+            sizeBytes = 10L,
+            apiUrl = "http://127.0.0.1/insecure.apk",
+            browserDownloadUrl = "http://127.0.0.1/insecure.apk"
+        )
+        var thrown: GitHubUpdateException? = null
+        try {
+            client.downloadReleaseApk(
+                asset = insecureAsset,
+                token = null,
+                destinationFile = File(tempFolder.root, "blocked.apk"),
+                onProgress = {}
+            )
+        } catch (e: GitHubUpdateException) {
+            thrown = e
+        }
+        assertNotNull(thrown)
+        assertTrue(thrown!!.message!!.contains("HTTPS"))
+    }
+
+    private fun sha256Hex(bytes: ByteArray): String {
+        return MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
     }
 
     private fun buildMinimalZipBytes(): ByteArray {

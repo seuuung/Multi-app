@@ -52,7 +52,14 @@ class AppUpdateManager(
         // 이전 임시 업데이트 APK 정리
         updatesDir.listFiles()?.forEach { runCatching { it.delete() } }
 
-        val targetApk = File(updatesDir, apkAsset.name.ifBlank { "MultiClone-${release.versionName}.apk" })
+        val safeName = sanitizeApkFileName(
+            rawName = apkAsset.name,
+            fallback = "MultiClone-${release.versionName}.apk"
+        )
+        val targetApk = File(updatesDir, safeName)
+        require(targetApk.canonicalFile.parentFile == updatesDir.canonicalFile) {
+            "유효하지 않은 업데이트 파일 경로입니다."
+        }
         val token = configStore.getDecryptedToken()
         releaseClient.downloadReleaseApk(
             asset = apkAsset,
@@ -73,5 +80,19 @@ class AppUpdateManager(
         val reclaimed = dir.walkTopDown().filter { it.isFile }.sumOf { it.length() }
         dir.deleteRecursively()
         return reclaimed
+    }
+
+    companion object {
+        fun sanitizeApkFileName(rawName: String, fallback: String): String {
+            val base = rawName.replace('\\', '/').substringAfterLast('/').trim()
+            val cleaned = base.replace(Regex("[^a-zA-Z0-9._-]"), "_")
+                .replace("..", "_")
+                .trim('.')
+            return if (cleaned.isBlank() || !cleaned.endsWith(".apk", ignoreCase = true)) {
+                fallback.replace(Regex("[^a-zA-Z0-9._-]"), "_")
+            } else {
+                cleaned
+            }
+        }
     }
 }

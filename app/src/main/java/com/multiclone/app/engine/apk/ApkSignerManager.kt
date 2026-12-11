@@ -2,6 +2,7 @@ package com.multiclone.app.engine.apk
 
 import android.content.Context
 import com.android.apksig.ApkSigner
+import com.multiclone.app.engine.security.KeystoreSecretBox
 import org.bouncycastle.asn1.x500.X500Name
 import org.bouncycastle.cert.jcajce.JcaX509CertificateConverter
 import org.bouncycastle.cert.jcajce.JcaX509v3CertificateBuilder
@@ -147,18 +148,45 @@ class ApkSignerManager(
         private const val KEYSTORE_FILE_NAME = "multiclone_signer.p12"
         private const val KEY_ALIAS = "multiclone_local_key"
         private const val PREF_NAME = "multiclone_signing_prefs"
-        private const val PREF_KEY_PASS = "keystore_secret"
+        private const val PREF_KEY_PASS_LEGACY = "keystore_secret"
+        private const val PREF_KEY_PASS_ENC = "keystore_secret_enc"
+        private const val SECRET_KEY_ALIAS = "multiclone_signer_pass_aes_key"
 
         private fun loadOrCreateKeystorePassword(context: Context): CharArray {
             val prefs = context.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
-            val existing = prefs.getString(PREF_KEY_PASS, null)
-            if (!existing.isNullOrEmpty()) {
-                return existing.toCharArray()
+            val secretBox = KeystoreSecretBox(SECRET_KEY_ALIAS)
+
+            // 1) 이미 Keystore로 암호화된 비밀번호가 있으면 복호화해 반환
+            val encrypted = prefs.getString(PREF_KEY_PASS_ENC, null)
+            if (!encrypted.isNullOrEmpty()) {
+                val decrypted = runCatching { secretBox.decrypt(encrypted) }.getOrNull()
+                if (!decrypted.isNullOrEmpty()) {
+                    return decrypted.toCharArray()
+                }
             }
+
+            // 2) 기존 평문 키가 있으면 기존 복제본 서명 호환을 유지하며 즉시 암호화 마이그레이션
+            val legacyPlain = prefs.getString(PREF_KEY_PASS_LEGACY, null)
+            if (!legacyPlain.isNullOrEmpty()) {
+                runCatching {
+                    val migrated = secretBox.encrypt(legacyPlain)
+                    prefs.edit()
+                        .putString(PREF_KEY_PASS_ENC, migrated)
+                        .remove(PREF_KEY_PASS_LEGACY)
+                        .apply()
+                }
+                return legacyPlain.toCharArray()
+            }
+
+            // 3) 신규 무작위 비밀번호 생성 후 Android Keystore(AES-256-GCM)로 암호화 저장
             val randomBytes = ByteArray(24)
             SecureRandom().nextBytes(randomBytes)
             val generated = Base64.getUrlEncoder().withoutPadding().encodeToString(randomBytes)
-            prefs.edit().putString(PREF_KEY_PASS, generated).apply()
+            val cipherText = secretBox.encrypt(generated)
+            prefs.edit()
+                .putString(PREF_KEY_PASS_ENC, cipherText)
+                .remove(PREF_KEY_PASS_LEGACY)
+                .apply()
             return generated.toCharArray()
         }
     }

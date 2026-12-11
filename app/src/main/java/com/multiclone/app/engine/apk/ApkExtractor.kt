@@ -29,8 +29,14 @@ class ApkExtractor {
                 require(splitSrc.exists() && splitSrc.canRead()) {
                     "Split APK 파일을 읽을 수 없습니다: $path"
                 }
-                val safeName = splitSrc.name.ifBlank { "split_$idx.apk" }
+                val rawName = splitSrc.name.replace('\\', '/').substringAfterLast('/')
+                val safeName = rawName.replace(Regex("[^a-zA-Z0-9._-]"), "_")
+                    .replace("..", "_")
+                    .ifBlank { "split_$idx.apk" }
                 val dest = File(extractedDir, safeName)
+                require(dest.canonicalFile.parentFile == extractedDir.canonicalFile) {
+                    "유효하지 않은 Split APK 경로입니다: $safeName"
+                }
                 splitSrc.copyTo(dest, overwrite = true)
                 dest
             }

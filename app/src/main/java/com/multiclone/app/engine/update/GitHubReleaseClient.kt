@@ -11,6 +11,7 @@ import java.io.FileOutputStream
 import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.URL
+import java.security.MessageDigest
 
 class GitHubUpdateException(message: String, val httpStatus: Int? = null) : IOException(message)
 
@@ -21,7 +22,8 @@ class GitHubUpdateException(message: String, val httpStatus: Int? = null) : IOEx
 class GitHubReleaseClient(
     private val apiBaseUrl: String = "https://api.github.com",
     private val connectTimeoutMs: Int = 15_000,
-    private val readTimeoutMs: Int = 30_000
+    private val readTimeoutMs: Int = 30_000,
+    private val requireHttps: Boolean = apiBaseUrl.startsWith("https://", ignoreCase = true)
 ) {
 
     suspend fun fetchLatestRelease(
@@ -73,6 +75,7 @@ class GitHubReleaseClient(
         if (tempFile.exists()) tempFile.delete()
 
         val initialUrl = asset.apiUrl.ifBlank { asset.browserDownloadUrl }
+        enforceTransportSecurity(initialUrl)
         val firstConn = openConnection(initialUrl)
         try {
             firstConn.requestMethod = "GET"
@@ -93,6 +96,7 @@ class GitHubReleaseClient(
                 308 -> {
                     val redirectLocation = firstConn.getHeaderField("Location")
                         ?: throw GitHubUpdateException("다운로드 리다이렉트 주소를 받지 못했습니다.", firstCode)
+                    enforceTransportSecurity(redirectLocation)
                     firstConn.disconnect()
                     downloadFromDirectUrl(redirectLocation, asset.sizeBytes, tempFile, onProgress)
                 }
@@ -114,7 +118,7 @@ class GitHubReleaseClient(
             firstConn.disconnect()
         }
 
-        validateDownloadedApk(tempFile, asset.sizeBytes)
+        validateDownloadedApk(tempFile, asset.sizeBytes, asset.sha256Digest)
         if (destinationFile.exists()) destinationFile.delete()
         if (!tempFile.renameTo(destinationFile)) {
             tempFile.copyTo(destinationFile, overwrite = true)
@@ -172,7 +176,11 @@ class GitHubReleaseClient(
         onProgress(1f)
     }
 
-    private fun validateDownloadedApk(file: File, expectedSizeBytes: Long) {
+    private fun validateDownloadedApk(
+        file: File,
+        expectedSizeBytes: Long,
+        expectedSha256Hex: String?
+    ) {
         if (!file.exists() || file.length() < 4L) {
             throw GitHubUpdateException("다운로드된 APK 파일이 비어 있습니다.")
         }
@@ -187,6 +195,32 @@ class GitHubReleaseClient(
         if (!isZip) {
             throw GitHubUpdateException("다운로드된 파일이 유효한 APK(ZIP) 형식이 아닙니다.")
         }
+        if (!expectedSha256Hex.isNullOrBlank()) {
+            val actualSha256 = computeSha256Hex(file)
+            if (!actualSha256.equals(expectedSha256Hex, ignoreCase = true)) {
+                throw GitHubUpdateException("다운로드된 APK의 SHA-256 무결성 검증에 실패했습니다.")
+            }
+        }
+    }
+
+    private fun enforceTransportSecurity(urlString: String) {
+        if (!requireHttps) return
+        if (!urlString.trim().startsWith("https://", ignoreCase = true)) {
+            throw GitHubUpdateException("보안 정책상 HTTPS가 아닌 다운로드 주소는 허용되지 않습니다.")
+        }
+    }
+
+    private fun computeSha256Hex(file: File): String {
+        val digest = MessageDigest.getInstance("SHA-256")
+        val buffer = ByteArray(32 * 1024)
+        file.inputStream().use { input ->
+            while (true) {
+                val read = input.read(buffer)
+                if (read <= 0) break
+                digest.update(buffer, 0, read)
+            }
+        }
+        return digest.digest().joinToString("") { "%02x".format(it) }
     }
 
     internal fun parseReleaseJson(jsonText: String): GitHubReleaseInfo {
@@ -225,13 +259,20 @@ class GitHubReleaseClient(
         val list = ArrayList<ReleaseAssetInfo>(array.length())
         for (i in 0 until array.length()) {
             val obj = array.optJSONObject(i) ?: continue
+            val rawDigest = obj.optString("digest").trim()
+            val sha256 = if (rawDigest.startsWith("sha256:", ignoreCase = true)) {
+                rawDigest.substringAfter(":").trim().takeIf { it.length == 64 }
+            } else {
+                null
+            }
             list.add(
                 ReleaseAssetInfo(
                     id = obj.optLong("id", 0L),
                     name = obj.optString("name"),
                     sizeBytes = obj.optLong("size", 0L),
                     apiUrl = obj.optString("url"),
-                    browserDownloadUrl = obj.optString("browser_download_url")
+                    browserDownloadUrl = obj.optString("browser_download_url"),
+                    sha256Digest = sha256
                 )
             )
         }

@@ -63,12 +63,15 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.lifecycle.lifecycleScope
+import com.multiclone.app.MultiCloneApplication
 import com.multiclone.app.domain.model.WebProfile
 import com.multiclone.app.engine.web.WebProfileManager
 import com.multiclone.app.engine.web.WebShortcutManager
 import com.multiclone.app.ui.components.TossHairlineDivider
 import com.multiclone.app.ui.theme.AppTheme
 import com.multiclone.app.ui.theme.MultiCloneTheme
+import kotlinx.coroutines.launch
 
 /**
  * 각 웹 프로필을 Apple Safari 스타일의 깔끔한 독립 창과 격리된 WebView Profile로 실행합니다.
@@ -97,43 +100,49 @@ class WebProfileActivity : ComponentActivity() {
         shortcutManager = WebShortcutManager(this)
 
         val profileKey = intent.getStringExtra(EXTRA_PROFILE_KEY)
-        val displayName = intent.getStringExtra(EXTRA_DISPLAY_NAME) ?: "웹 프로필"
-        val startUrl = intent.getStringExtra(EXTRA_START_URL) ?: "https://www.google.com/"
-        val desktopModeInitial = intent.getBooleanExtra(EXTRA_DESKTOP_MODE, false)
-        val accentColorHex = intent.getLongExtra(EXTRA_ACCENT_COLOR, 0xFF3182F6)
-
         if (profileKey.isNullOrBlank()) {
             Toast.makeText(this, "유효하지 않은 웹 프로필 요청입니다.", Toast.LENGTH_SHORT).show()
             finish()
             return
         }
 
-        val currentProfile = WebProfile(
-            profileKey = profileKey,
-            displayName = displayName,
-            url = startUrl,
-            useDesktopMode = desktopModeInitial,
-            accentColorHex = accentColorHex
-        )
+        // 보안 검증: 외부 앱이 인텐트로 임의 URL/프로필을 주입하지 못하도록
+        // 반드시 Room DB에 등록된 공식 프로필만 조회해 DB에 저장된 URL·설정으로 실행합니다.
+        lifecycleScope.launch {
+            val verifiedProfile = (application as MultiCloneApplication)
+                .container
+                .webProfileRepository
+                .findByProfileKey(profileKey)
 
-        applyTaskDescription(displayName, accentColorHex.toInt())
+            if (verifiedProfile == null || !isAllowedWebUrl(verifiedProfile.url)) {
+                Toast.makeText(
+                    this@WebProfileActivity,
+                    "등록되지 않았거나 허용되지 않는 웹 프로필 요청입니다.",
+                    Toast.LENGTH_SHORT
+                ).show()
+                finish()
+                return@launch
+            }
 
-        setContent {
-            MultiCloneTheme {
-                WebProfileWindowContent(
-                    profile = currentProfile,
-                    isMultiProfileSupported = profileManager.isMultiProfileSupported(),
-                    onPinShortcut = {
-                        val requested = shortcutManager.requestPinShortcut(currentProfile)
-                        val msg = if (requested) {
-                            "홈 화면 바로가기 추가를 요청했습니다."
-                        } else {
-                            "현재 런처에서 홈 화면 바로가기 고정을 지원하지 않습니다."
-                        }
-                        Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
-                    },
-                    onClose = { finish() }
-                )
+            applyTaskDescription(verifiedProfile.displayName, verifiedProfile.accentColorHex.toInt())
+
+            setContent {
+                MultiCloneTheme {
+                    WebProfileWindowContent(
+                        profile = verifiedProfile,
+                        isMultiProfileSupported = profileManager.isMultiProfileSupported(),
+                        onPinShortcut = {
+                            val requested = shortcutManager.requestPinShortcut(verifiedProfile)
+                            val msg = if (requested) {
+                                "홈 화면 바로가기 추가를 요청했습니다."
+                            } else {
+                                "현재 런처에서 홈 화면 바로가기 고정을 지원하지 않습니다."
+                            }
+                            Toast.makeText(this@WebProfileActivity, msg, Toast.LENGTH_SHORT).show()
+                        },
+                        onClose = { finish() }
+                    )
+                }
             }
         }
     }
@@ -364,7 +373,7 @@ class WebProfileActivity : ComponentActivity() {
                             useWideViewPort = true
                             builtInZoomControls = true
                             displayZoomControls = false
-                            mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
+                            mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
                         }
                         applyUserAgent(this, desktopMode)
 
@@ -445,23 +454,22 @@ class WebProfileActivity : ComponentActivity() {
     companion object {
         const val ACTION_OPEN_WEB_PROFILE = "com.multiclone.app.ACTION_OPEN_WEB_PROFILE"
         const val EXTRA_PROFILE_KEY = "extra_profile_key"
-        const val EXTRA_DISPLAY_NAME = "extra_display_name"
-        const val EXTRA_START_URL = "extra_start_url"
-        const val EXTRA_DESKTOP_MODE = "extra_desktop_mode"
-        const val EXTRA_ACCENT_COLOR = "extra_accent_color"
 
         private const val DESKTOP_USER_AGENT =
             "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+
+        fun isAllowedWebUrl(rawUrl: String): Boolean {
+            val trimmed = rawUrl.trim()
+            if (trimmed.isEmpty()) return false
+            val lower = trimmed.lowercase()
+            return lower.startsWith("https://") || lower.startsWith("http://")
+        }
 
         fun createLaunchIntent(context: Context, profile: WebProfile): Intent {
             return Intent(context, WebProfileActivity::class.java).apply {
                 action = ACTION_OPEN_WEB_PROFILE
                 data = Uri.parse("multiclone://web/${profile.profileKey}")
                 putExtra(EXTRA_PROFILE_KEY, profile.profileKey)
-                putExtra(EXTRA_DISPLAY_NAME, profile.displayName)
-                putExtra(EXTRA_START_URL, profile.url)
-                putExtra(EXTRA_DESKTOP_MODE, profile.useDesktopMode)
-                putExtra(EXTRA_ACCENT_COLOR, profile.accentColorHex)
                 addFlags(Intent.FLAG_ACTIVITY_NEW_DOCUMENT)
                 addFlags(Intent.FLAG_ACTIVITY_MULTIPLE_TASK)
             }

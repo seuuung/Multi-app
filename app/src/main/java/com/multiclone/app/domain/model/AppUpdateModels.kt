@@ -5,7 +5,8 @@ data class ReleaseAssetInfo(
     val name: String,
     val sizeBytes: Long,
     val apiUrl: String,
-    val browserDownloadUrl: String
+    val browserDownloadUrl: String,
+    val sha256Digest: String? = null
 )
 
 data class GitHubReleaseInfo(
