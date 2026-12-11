@@ -540,7 +540,7 @@ class AdBlockManager(private val context: Context) {
                           var op = parseFloat(st.opacity);
                           var bg = st.backgroundColor || '';
                           var isTransparent = (op === 0) || (bg === 'rgba(0, 0, 0, 0)' || bg === 'transparent');
-                          var hasInteractiveOrContent = !!el.querySelector('input,textarea,button,video,img,canvas,svg');
+                          var hasInteractiveOrContent = !!el.querySelector('input,textarea,button,video,img,canvas,svg,iframe');
                           var hasText = (el.innerText || '').trim().length > 0;
                           if (isTransparent && !hasInteractiveOrContent && !hasText) {
                             el.style.setProperty('display', 'none', 'important');

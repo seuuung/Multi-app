@@ -442,7 +442,7 @@ class WebProfileActivity : FragmentActivity() {
                     isEditingAddress = false
                     keyboardController?.hide()
                 }
-                else -> webViewRef?.goBack()
+                else -> navigateBackSkippingInterstitial(webViewRef)
             }
         }
 
@@ -559,7 +559,7 @@ class WebProfileActivity : FragmentActivity() {
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         IconButton(
-                            onClick = { webViewRef?.goBack() },
+                            onClick = { navigateBackSkippingInterstitial(webViewRef) },
                             enabled = canGoBack,
                             modifier = Modifier.size(32.dp)
                         ) {
@@ -946,6 +946,7 @@ class WebProfileActivity : FragmentActivity() {
                                 }
                                 canGoBack = view?.canGoBack() == true
                                 canGoForward = view?.canGoForward() == true
+                                profileManager.flushCookies(profile.profileKey)
 
                                 val activeUrl = url?.takeIf { isAllowedWebUrl(it) } ?: currentPageUrlForAdBlock
                                 adBlockManager.buildCosmeticScriptForPage(activeUrl)?.let { script ->
@@ -1443,6 +1444,26 @@ class WebProfileActivity : FragmentActivity() {
                     Spacer(modifier = Modifier.height(6.dp))
                 }
             }
+        }
+    }
+
+    private fun navigateBackSkippingInterstitial(webView: WebView?) {
+        val view = webView ?: return
+        val history = view.copyBackForwardList()
+        val currentIdx = history.currentIndex
+        if (currentIdx <= 0) return
+
+        var targetIdx = currentIdx - 1
+        while (targetIdx > 0 &&
+            WebNavigationStateStore.isTransientInterstitialUrl(history.getItemAtIndex(targetIdx)?.url)
+        ) {
+            targetIdx--
+        }
+        val steps = targetIdx - currentIdx
+        if (view.canGoBackOrForward(steps)) {
+            view.goBackOrForward(steps)
+        } else if (view.canGoBack()) {
+            view.goBack()
         }
     }
 

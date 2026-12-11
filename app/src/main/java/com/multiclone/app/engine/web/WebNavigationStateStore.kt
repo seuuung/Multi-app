@@ -93,6 +93,13 @@ class WebNavigationStateStore internal constructor(
 
         private fun storageKey(profileKey: String): String = "$KEY_PREFIX$profileKey"
 
+        fun isTransientInterstitialUrl(url: String?): Boolean {
+            val lower = url?.trim()?.lowercase().orEmpty()
+            if (lower.isEmpty()) return false
+            return lower.contains("/cdn-cgi/challenge-platform") ||
+                lower.contains("__cf_chl_")
+        }
+
         fun sanitizeState(
             url: String?,
             scrollX: Int,
@@ -103,6 +110,9 @@ class WebNavigationStateStore internal constructor(
             if (trimmed.isEmpty()) return null
             val lower = trimmed.lowercase()
             if (!lower.startsWith("https://") && !lower.startsWith("http://")) {
+                return null
+            }
+            if (isTransientInterstitialUrl(trimmed)) {
                 return null
             }
             return WebNavigationState(

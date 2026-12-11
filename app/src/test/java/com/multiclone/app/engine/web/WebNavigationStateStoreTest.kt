@@ -66,4 +66,34 @@ class WebNavigationStateStoreTest {
         store.clearState("mc_web_a")
         assertNull(store.loadState("mc_web_a"))
     }
+
+    @Test
+    fun skipsSavingTransientInterstitialUrlsToPreserveRealPage() {
+        val store = WebNavigationStateStore(FakeStorage())
+        assertTrue(store.saveState("mc_web_a", "https://example.com/articles/42", 0, 750, 1000L))
+
+        assertFalse(
+            store.saveState(
+                "mc_web_a",
+                "https://example.com/cdn-cgi/challenge-platform/h/b/orchestrate",
+                0,
+                0,
+                2000L
+            )
+        )
+        assertFalse(
+            store.saveState(
+                "mc_web_a",
+                "https://example.com/articles/42?__cf_chl_rt_tk=abc123",
+                0,
+                0,
+                3000L
+            )
+        )
+
+        val preserved = store.loadState("mc_web_a")
+        assertNotNull(preserved)
+        assertEquals("https://example.com/articles/42", preserved!!.lastUrl)
+        assertEquals(750, preserved.scrollY)
+    }
 }
