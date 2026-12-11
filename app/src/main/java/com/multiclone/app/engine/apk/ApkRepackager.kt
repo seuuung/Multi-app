@@ -31,6 +31,34 @@ class ApkRepackager(
         outputApk: File,
         patchRequest: ManifestPatchRequest
     ) {
+        repackageInternal(inputApk, outputApk) { rawManifest ->
+            manifestPatcher.patch(rawManifest, patchRequest).patchedBytes
+        }
+    }
+
+    /**
+     * 이미 복제 설치된 앱의 이름만 바꾸기 위해 AndroidManifest.xml의 라벨만 교체하고 정렬 재패키징합니다.
+     * customAppLabel이 null이면 매니페스트를 수정하지 않고 기존 서명만 제거·정렬합니다(Split APK용).
+     */
+    fun repackageLabelOnly(
+        inputApk: File,
+        outputApk: File,
+        newAppLabel: String?
+    ) {
+        repackageInternal(inputApk, outputApk) { rawManifest ->
+            if (newAppLabel != null) {
+                manifestPatcher.patchAppLabelOnly(rawManifest, newAppLabel).patchedBytes
+            } else {
+                rawManifest
+            }
+        }
+    }
+
+    private fun repackageInternal(
+        inputApk: File,
+        outputApk: File,
+        manifestTransform: (ByteArray) -> ByteArray
+    ) {
         outputApk.parentFile?.mkdirs()
 
         ZipFile(inputApk).use { zipFile ->
@@ -49,7 +77,7 @@ class ApkRepackager(
 
                         if (name == "AndroidManifest.xml") {
                             val rawManifest = zipFile.getInputStream(origEntry).use { it.readBytes() }
-                            val patched = manifestPatcher.patch(rawManifest, patchRequest).patchedBytes
+                            val patched = manifestTransform(rawManifest)
                             writeDeflatedEntry(zos, name, patched)
                             continue
                         }

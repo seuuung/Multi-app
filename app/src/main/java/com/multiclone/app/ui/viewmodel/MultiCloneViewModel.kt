@@ -40,6 +40,11 @@ data class SelectedCloneDraft(
     val isAnalyzing: Boolean = true
 )
 
+data class RenameCloneDraft(
+    val clonedApp: ClonedAppEntity,
+    val newAppName: String
+)
+
 data class SettingsState(
     val canInstallPackages: Boolean = false,
     val isMultiProfileSupported: Boolean = false,
@@ -74,6 +79,12 @@ class MultiCloneViewModel(
     private val _cloneProgress = MutableStateFlow(CloneProgress())
     val cloneProgress: StateFlow<CloneProgress> = _cloneProgress.asStateFlow()
 
+    private val _renameDraft = MutableStateFlow<RenameCloneDraft?>(null)
+    val renameDraft: StateFlow<RenameCloneDraft?> = _renameDraft.asStateFlow()
+
+    private val _renameProgress = MutableStateFlow(CloneProgress())
+    val renameProgress: StateFlow<CloneProgress> = _renameProgress.asStateFlow()
+
     private val _settingsState = MutableStateFlow(SettingsState())
     val settingsState: StateFlow<SettingsState> = _settingsState.asStateFlow()
 
@@ -87,6 +98,7 @@ class MultiCloneViewModel(
     val installConfirmIntents: SharedFlow<Intent> = _installConfirmIntents.asSharedFlow()
 
     private var pendingCloneMetadata: Pair<InstalledAppInfo, CloneConfig>? = null
+    private var pendingRenameMetadata: Pair<ClonedAppEntity, String>? = null
 
     init {
         loadInstalledApps()
@@ -130,6 +142,22 @@ class MultiCloneViewModel(
                             return@collect
                         }
 
+                        val pendingRename = pendingRenameMetadata
+                        if (pendingRename != null && pendingRename.first.targetPackageName == event.targetPackageName) {
+                            val (entity, newName) = pendingRename
+                            container.clonedAppRepository.saveClonedApp(
+                                entity.copy(targetAppName = newName)
+                            )
+                            pendingRenameMetadata = null
+                            _renameProgress.value = CloneProgress(
+                                stage = CloneStage.COMPLETED,
+                                progressFraction = 1f,
+                                message = "앱 이름이 '$newName'(으)로 변경되었습니다."
+                            )
+                            _toastMessages.tryEmit("복제 앱 이름이 '$newName'(으)로 변경되었습니다.")
+                            return@collect
+                        }
+
                         val pending = pendingCloneMetadata
                         if (pending != null && pending.second.targetPackageName == event.targetPackageName) {
                             val (sourceApp, config) = pending
@@ -163,6 +191,18 @@ class MultiCloneViewModel(
                                     errorMessage = event.message
                                 )
                             }
+                            return@collect
+                        }
+
+                        val pendingRename = pendingRenameMetadata
+                        if (pendingRename != null && pendingRename.first.targetPackageName == event.targetPackageName) {
+                            pendingRenameMetadata = null
+                            _renameProgress.value = CloneProgress(
+                                stage = CloneStage.FAILED,
+                                progressFraction = 0f,
+                                message = "앱 이름 변경 설치 실패",
+                                errorDetail = event.message
+                            )
                             return@collect
                         }
 
@@ -417,6 +457,81 @@ class MultiCloneViewModel(
     fun deleteClonedRecord(id: Long) {
         viewModelScope.launch {
             container.clonedAppRepository.removeRecord(id)
+        }
+    }
+
+    fun openRenameClonedApp(cloned: ClonedAppEntity) {
+        _renameDraft.value = RenameCloneDraft(
+            clonedApp = cloned,
+            newAppName = cloned.targetAppName
+        )
+        _renameProgress.value = CloneProgress()
+    }
+
+    fun updateRenameDraftName(newName: String) {
+        _renameDraft.update { it?.copy(newAppName = newName) }
+    }
+
+    fun dismissRenameDraft() {
+        _renameDraft.value = null
+        _renameProgress.value = CloneProgress()
+    }
+
+    fun startRenameClonedApp() {
+        val draft = _renameDraft.value ?: return
+        val newName = draft.newAppName.trim()
+        if (newName.isEmpty()) {
+            _toastMessages.tryEmit("변경할 앱 이름을 입력해 주세요.")
+            return
+        }
+
+        viewModelScope.launch {
+            val installedClone = container.installedAppsRepository.getInstalledApp(draft.clonedApp.targetPackageName)
+            if (installedClone == null) {
+                _renameProgress.value = CloneProgress(
+                    stage = CloneStage.FAILED,
+                    progressFraction = 0f,
+                    message = "설치된 복제 앱을 찾을 수 없습니다.",
+                    errorDetail = "기기에 ${draft.clonedApp.targetPackageName} 패키지가 설치되어 있지 않습니다."
+                )
+                return@launch
+            }
+
+            pendingRenameMetadata = draft.clonedApp to newName
+            container.apkClonerEngine.renameInstalledClone(installedClone, newName)
+                .collect { progress ->
+                    _renameProgress.value = progress
+                    if (progress.stage == CloneStage.FAILED) {
+                        pendingRenameMetadata = null
+                    }
+                }
+        }
+    }
+
+    fun updateWebProfile(
+        profile: WebProfile,
+        newDisplayName: String,
+        newUrl: String,
+        newUseDesktopMode: Boolean
+    ) {
+        if (newDisplayName.isBlank()) {
+            _toastMessages.tryEmit("프로필 이름을 입력해 주세요.")
+            return
+        }
+        viewModelScope.launch {
+            runCatching {
+                container.webProfileRepository.updateProfile(
+                    profile.copy(
+                        displayName = newDisplayName.trim(),
+                        url = newUrl.trim(),
+                        useDesktopMode = newUseDesktopMode
+                    )
+                )
+            }.onSuccess {
+                _toastMessages.tryEmit("'${newDisplayName.trim()}' 프로필이 수정되었습니다.")
+            }.onFailure { err ->
+                _toastMessages.tryEmit("프로필 수정 실패: ${err.message}")
+            }
         }
     }
 

@@ -144,6 +144,109 @@ class ApkClonerEngine(
         }
     }.flowOn(Dispatchers.IO)
 
+    /**
+     * 이미 복제 설치된 앱의 현재 APK를 추출해 앱 표시 이름(android:label)만 변경한 뒤
+     * 동일한 패키지명 및 동일한 로컬 서명 키로 덮어쓰기 업데이트 설치합니다(기존 데이터 유지).
+     */
+    fun renameInstalledClone(
+        installedCloneApp: InstalledAppInfo,
+        newAppName: String
+    ): Flow<CloneProgress> = flow {
+        val trimmedName = newAppName.trim()
+        if (trimmedName.isEmpty()) {
+            emit(
+                CloneProgress(
+                    stage = CloneStage.FAILED,
+                    progressFraction = 0f,
+                    message = "새 앱 이름을 입력해 주세요.",
+                    errorDetail = "앱 이름은 비워둘 수 없습니다."
+                )
+            )
+            return@flow
+        }
+
+        if (!installer.canRequestPackageInstalls()) {
+            emit(
+                CloneProgress(
+                    stage = CloneStage.FAILED,
+                    progressFraction = 0f,
+                    message = "'알 수 없는 앱 설치' 권한이 허용되어 있지 않습니다.",
+                    errorDetail = "설정에서 MultiClone의 앱 설치 권한을 허용해 주세요."
+                )
+            )
+            return@flow
+        }
+
+        val workDir = File(context.cacheDir, "clone_work/${UUID.randomUUID()}").apply { mkdirs() }
+        try {
+            emit(CloneProgress(CloneStage.EXTRACTING, 0.15f, "설치된 복제 앱 APK 추출 중..."))
+            val bundle = extractor.extract(installedCloneApp, workDir)
+            val allExtracted = listOf(bundle.baseApk) + bundle.splitApks
+
+            val repackagedDir = File(workDir, "repackaged").apply { mkdirs() }
+            val signedDir = File(workDir, "signed").apply { mkdirs() }
+            val signedApks = mutableListOf<File>()
+
+            allExtracted.forEachIndexed { idx, apkFile ->
+                val isBase = idx == 0
+                val stepBase = 0.25f + (idx.toFloat() / allExtracted.size) * 0.50f
+
+                emit(
+                    CloneProgress(
+                        stage = CloneStage.PATCHING_MANIFEST,
+                        progressFraction = stepBase,
+                        message = if (isBase) "앱 이름 변경 및 정렬 중..." else "Split APK 정렬 중 (${idx + 1}/${allExtracted.size})"
+                    )
+                )
+                val repackagedApk = File(repackagedDir, apkFile.name)
+                repackager.repackageLabelOnly(
+                    inputApk = apkFile,
+                    outputApk = repackagedApk,
+                    newAppLabel = if (isBase) trimmedName else null
+                )
+
+                emit(
+                    CloneProgress(
+                        stage = CloneStage.SIGNING,
+                        progressFraction = stepBase + (0.25f / allExtracted.size),
+                        message = "동일 로컬 키로 v2/v3 서명 중 (${idx + 1}/${allExtracted.size})"
+                    )
+                )
+                val signedApk = File(signedDir, apkFile.name)
+                signerManager.signApk(repackagedApk, signedApk)
+                signedApks.add(signedApk)
+            }
+
+            emit(
+                CloneProgress(
+                    stage = CloneStage.INSTALLING,
+                    progressFraction = 0.90f,
+                    message = "덮어쓰기 업데이트 세션 전송 중..."
+                )
+            )
+            installer.installApks(signedApks, installedCloneApp.packageName)
+
+            emit(
+                CloneProgress(
+                    stage = CloneStage.INSTALLING,
+                    progressFraction = 0.95f,
+                    message = "시스템 업데이트 확인 창에서 설치를 완료해 주세요."
+                )
+            )
+        } catch (e: Throwable) {
+            emit(
+                CloneProgress(
+                    stage = CloneStage.FAILED,
+                    progressFraction = 0f,
+                    message = "앱 이름 변경 처리 중 오류가 발생했습니다.",
+                    errorDetail = e.message ?: e.javaClass.simpleName
+                )
+            )
+        } finally {
+            runCatching { workDir.deleteRecursively() }
+        }
+    }.flowOn(Dispatchers.IO)
+
     fun clearAllWorkCache(): Long {
         val root = File(context.cacheDir, "clone_work")
         if (!root.exists()) return 0L

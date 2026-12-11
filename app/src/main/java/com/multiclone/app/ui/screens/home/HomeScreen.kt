@@ -22,6 +22,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Apps
 import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Language
 import androidx.compose.material.icons.rounded.MoreHoriz
 import androidx.compose.material.icons.automirrored.rounded.OpenInNew
@@ -29,8 +30,11 @@ import androidx.compose.material.icons.rounded.PushPin
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
@@ -42,12 +46,15 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.multiclone.app.data.local.ClonedAppEntity
+import com.multiclone.app.domain.model.CloneProgress
+import com.multiclone.app.domain.model.CloneStage
 import com.multiclone.app.domain.model.WebProfile
 import com.multiclone.app.ui.components.AppleChevron
 import com.multiclone.app.ui.components.AppleGroupedSurface
@@ -55,11 +62,14 @@ import com.multiclone.app.ui.components.AppleLargeHeader
 import com.multiclone.app.ui.components.AppleSheetHandle
 import com.multiclone.app.ui.components.InstalledAppIcon
 import com.multiclone.app.ui.components.TossHairlineDivider
+import com.multiclone.app.ui.components.TossPrimaryButton
 import com.multiclone.app.ui.components.TossSecondaryButton
 import com.multiclone.app.ui.components.TossSectionCard
+import com.multiclone.app.ui.components.TossTextField
 import com.multiclone.app.ui.components.WebProfileAvatar
 import com.multiclone.app.ui.components.tossPressClickable
 import com.multiclone.app.ui.theme.AppTheme
+import com.multiclone.app.ui.viewmodel.RenameCloneDraft
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -68,17 +78,27 @@ fun HomeScreen(
     clonedApps: List<ClonedAppEntity>,
     webProfiles: List<WebProfile>,
     isMultiProfileSupported: Boolean,
+    canInstallPackages: Boolean,
+    renameDraft: RenameCloneDraft?,
+    renameProgress: CloneProgress,
     isCloneInstalled: (String) -> Boolean,
     onLaunchClonedApp: (String) -> Unit,
+    onOpenRenameClonedApp: (ClonedAppEntity) -> Unit,
+    onUpdateRenameName: (String) -> Unit,
+    onConfirmRenameClonedApp: () -> Unit,
+    onDismissRenameDraft: () -> Unit,
+    onOpenInstallPermissionSettings: () -> Unit,
     onUninstallClonedApp: (String) -> Unit,
     onRemoveClonedRecord: (Long) -> Unit,
     onOpenWebProfile: (WebProfile) -> Unit,
+    onUpdateWebProfile: (WebProfile, String, String, Boolean) -> Unit,
     onPinWebShortcut: (WebProfile) -> Unit,
     onDeleteWebProfile: (WebProfile) -> Unit,
     onNavigateToAppClone: () -> Unit,
     onNavigateToWebContainer: () -> Unit
 ) {
     var actionWebProfile by remember { mutableStateOf<WebProfile?>(null) }
+    var editingWebProfile by remember { mutableStateOf<WebProfile?>(null) }
     var actionClonedApp by remember { mutableStateOf<ClonedAppEntity?>(null) }
 
     LazyColumn(
@@ -291,6 +311,15 @@ fun HomeScreen(
                     }
                 )
                 SheetActionItem(
+                    icon = Icons.Rounded.Edit,
+                    label = "프로필 이름·주소 편집",
+                    tint = AppTheme.colors.textPrimary,
+                    onClick = {
+                        actionWebProfile = null
+                        editingWebProfile = targetWeb
+                    }
+                )
+                SheetActionItem(
                     icon = Icons.Rounded.PushPin,
                     label = "홈 화면 바로가기 추가",
                     tint = AppTheme.colors.textPrimary,
@@ -365,6 +394,15 @@ fun HomeScreen(
                         }
                     )
                     SheetActionItem(
+                        icon = Icons.Rounded.Edit,
+                        label = "앱 이름 변경 (데이터 유지)",
+                        tint = AppTheme.colors.textPrimary,
+                        onClick = {
+                            actionClonedApp = null
+                            onOpenRenameClonedApp(targetClone)
+                        }
+                    )
+                    SheetActionItem(
                         icon = Icons.Rounded.DeleteOutline,
                         label = "기기에서 앱 제거",
                         tint = AppTheme.colors.danger,
@@ -385,6 +423,217 @@ fun HomeScreen(
                     )
                 }
                 Spacer(modifier = Modifier.height(10.dp))
+            }
+        }
+    }
+
+    // 웹 프로필 편집 바텀시트
+    val webToEdit = editingWebProfile
+    if (webToEdit != null) {
+        var editName by remember(webToEdit.id) { mutableStateOf(webToEdit.displayName) }
+        var editUrl by remember(webToEdit.id) { mutableStateOf(webToEdit.url) }
+        var editDesktop by remember(webToEdit.id) { mutableStateOf(webToEdit.useDesktopMode) }
+
+        ModalBottomSheet(
+            onDismissRequest = { editingWebProfile = null },
+            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+            containerColor = AppTheme.colors.surface,
+            shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
+            dragHandle = { AppleSheetHandle() }
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .navigationBarsPadding()
+                    .padding(horizontal = 22.dp, vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(16.dp)
+            ) {
+                Text(
+                    text = "웹 프로필 편집",
+                    style = MaterialTheme.typography.titleLarge,
+                    color = AppTheme.colors.textPrimary
+                )
+                TossTextField(
+                    label = "프로필 이름",
+                    value = editName,
+                    onValueChange = { editName = it },
+                    helperText = "로그인 세션과 쿠키는 그대로 유지돼요."
+                )
+                TossTextField(
+                    label = "시작 주소 (URL)",
+                    value = editUrl,
+                    onValueChange = { editUrl = it }
+                )
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(AppTheme.colors.inputBackground)
+                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "데스크톱 모드로 열기",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = AppTheme.colors.textPrimary
+                    )
+                    Switch(
+                        checked = editDesktop,
+                        onCheckedChange = { editDesktop = it },
+                        colors = SwitchDefaults.colors(
+                            checkedThumbColor = Color.White,
+                            checkedTrackColor = AppTheme.colors.accent
+                        )
+                    )
+                }
+                TossPrimaryButton(
+                    text = "저장하기",
+                    enabled = editName.isNotBlank() && editUrl.isNotBlank(),
+                    onClick = {
+                        onUpdateWebProfile(webToEdit, editName, editUrl, editDesktop)
+                        editingWebProfile = null
+                    }
+                )
+                TossSecondaryButton(
+                    text = "취소",
+                    onClick = { editingWebProfile = null },
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Spacer(modifier = Modifier.height(6.dp))
+            }
+        }
+    }
+
+    // 복제된 앱 이름 변경 바텀시트 (동일 서명 키 덮어쓰기 업데이트)
+    if (renameDraft != null) {
+        val isRunning = renameProgress.stage in setOf(
+            CloneStage.EXTRACTING,
+            CloneStage.PATCHING_MANIFEST,
+            CloneStage.REPACKAGING,
+            CloneStage.SIGNING,
+            CloneStage.INSTALLING
+        )
+
+        ModalBottomSheet(
+            onDismissRequest = { if (!isRunning) onDismissRenameDraft() },
+            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+            containerColor = AppTheme.colors.surface,
+            shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
+            dragHandle = { AppleSheetHandle() }
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .navigationBarsPadding()
+                    .padding(horizontal = 22.dp, vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(16.dp)
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    InstalledAppIcon(
+                        packageName = renameDraft.clonedApp.targetPackageName,
+                        fallbackLabel = renameDraft.clonedApp.targetAppName,
+                        size = 46.dp
+                    )
+                    Spacer(modifier = Modifier.width(12.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "복제 앱 이름 변경",
+                            style = MaterialTheme.typography.titleLarge,
+                            color = AppTheme.colors.textPrimary
+                        )
+                        Text(
+                            text = renameDraft.clonedApp.targetPackageName,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = AppTheme.colors.textSecondary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+
+                TossTextField(
+                    label = "새 앱 이름",
+                    value = renameDraft.newAppName,
+                    onValueChange = onUpdateRenameName,
+                    enabled = !isRunning,
+                    helperText = "같은 패키지명과 서명 키로 덮어쓰기 업데이트되어 기존 앱 데이터가 유지돼요."
+                )
+
+                if (renameProgress.stage != CloneStage.IDLE) {
+                    val (bg, titleColor) = when (renameProgress.stage) {
+                        CloneStage.FAILED -> AppTheme.colors.dangerTint to AppTheme.colors.danger
+                        CloneStage.COMPLETED -> AppTheme.colors.successTint to AppTheme.colors.success
+                        else -> AppTheme.colors.accentTint to AppTheme.colors.accent
+                    }
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(16.dp))
+                            .background(bg)
+                            .padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Text(
+                            text = renameProgress.stage.label,
+                            style = MaterialTheme.typography.titleMedium,
+                            color = titleColor
+                        )
+                        if (renameProgress.message.isNotBlank()) {
+                            Text(
+                                text = renameProgress.message,
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = AppTheme.colors.textPrimary
+                            )
+                        }
+                        if (isRunning) {
+                            LinearProgressIndicator(
+                                progress = { renameProgress.progressFraction },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(6.dp)
+                                    .clip(RoundedCornerShape(3.dp)),
+                                color = AppTheme.colors.accent,
+                                trackColor = AppTheme.colors.surface.copy(alpha = 0.6f),
+                                strokeCap = StrokeCap.Round
+                            )
+                        }
+                        if (!renameProgress.errorDetail.isNullOrBlank()) {
+                            Text(
+                                text = renameProgress.errorDetail,
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = AppTheme.colors.danger
+                            )
+                        }
+                    }
+                }
+
+                if (!canInstallPackages) {
+                    TossPrimaryButton(
+                        text = "앱 설치 권한 허용하러 가기",
+                        onClick = onOpenInstallPermissionSettings
+                    )
+                } else if (renameProgress.stage == CloneStage.COMPLETED) {
+                    TossPrimaryButton(
+                        text = "완료",
+                        onClick = onDismissRenameDraft
+                    )
+                } else {
+                    TossPrimaryButton(
+                        text = if (isRunning) "이름 변경 적용 중..." else "이름 변경하고 업데이트",
+                        enabled = !isRunning && renameDraft.newAppName.isNotBlank(),
+                        onClick = onConfirmRenameClonedApp
+                    )
+                }
+
+                if (!isRunning && renameProgress.stage != CloneStage.COMPLETED) {
+                    TossSecondaryButton(
+                        text = "닫기",
+                        onClick = onDismissRenameDraft,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+                Spacer(modifier = Modifier.height(6.dp))
             }
         }
     }

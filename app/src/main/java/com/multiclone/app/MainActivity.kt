@@ -167,6 +167,8 @@ private fun MultiCloneRoot(
     val includeSystemApps by viewModel.includeSystemApps.collectAsStateWithLifecycle()
     val selectedDraft by viewModel.selectedDraft.collectAsStateWithLifecycle()
     val cloneProgress by viewModel.cloneProgress.collectAsStateWithLifecycle()
+    val renameDraft by viewModel.renameDraft.collectAsStateWithLifecycle()
+    val renameProgress by viewModel.renameProgress.collectAsStateWithLifecycle()
     val settingsState by viewModel.settingsState.collectAsStateWithLifecycle()
     val updateState by viewModel.updateState.collectAsStateWithLifecycle()
 
@@ -198,11 +200,20 @@ private fun MultiCloneRoot(
                     clonedApps = clonedApps,
                     webProfiles = webProfiles,
                     isMultiProfileSupported = settingsState.isMultiProfileSupported,
+                    canInstallPackages = settingsState.canInstallPackages,
+                    renameDraft = renameDraft,
+                    renameProgress = renameProgress,
                     isCloneInstalled = viewModel::isCloneInstalled,
                     onLaunchClonedApp = onLaunchInstalledPackage,
+                    onOpenRenameClonedApp = viewModel::openRenameClonedApp,
+                    onUpdateRenameName = viewModel::updateRenameDraftName,
+                    onConfirmRenameClonedApp = viewModel::startRenameClonedApp,
+                    onDismissRenameDraft = viewModel::dismissRenameDraft,
+                    onOpenInstallPermissionSettings = onOpenInstallPermissionSettings,
                     onUninstallClonedApp = onUninstallPackage,
                     onRemoveClonedRecord = viewModel::deleteClonedRecord,
                     onOpenWebProfile = onOpenWebProfile,
+                    onUpdateWebProfile = viewModel::updateWebProfile,
                     onPinWebShortcut = viewModel::requestPinWebShortcut,
                     onDeleteWebProfile = viewModel::deleteWebProfile,
                     onNavigateToAppClone = { selectedTab = MainTab.APP_CLONE },
@@ -232,6 +243,7 @@ private fun MultiCloneRoot(
                     profiles = webProfiles,
                     isMultiProfileSupported = settingsState.isMultiProfileSupported,
                     onCreateProfile = viewModel::createWebProfile,
+                    onUpdateProfile = viewModel::updateWebProfile,
                     onOpenProfile = onOpenWebProfile,
                     onPinShortcut = viewModel::requestPinWebShortcut,
                     onDeleteProfile = viewModel::deleteWebProfile

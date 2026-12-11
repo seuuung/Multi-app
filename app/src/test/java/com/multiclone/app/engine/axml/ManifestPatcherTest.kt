@@ -99,6 +99,47 @@ class ManifestPatcherTest {
         assertEquals(0x7F0A0001, appLabelAttr.valueData)
     }
 
+    @Test
+    fun patchAppLabelOnly_updatesApplicationAndLauncherActivityOnlyWithoutTouchingPackageOrProviders() {
+        val originalBytes = buildSampleManifestAxml(useUtf8 = true)
+        val patcher = ManifestPatcher()
+
+        // 1차 복제 후 이미 패치된 매니페스트 상태 생성
+        val clonedBytes = patcher.patch(
+            manifestBytes = originalBytes,
+            request = ManifestPatchRequest(
+                sourcePackageName = "com.example.note",
+                targetPackageName = "com.example.note.mc1",
+                cloneSuffix = "mc1",
+                customAppLabel = null
+            )
+        ).patchedBytes
+
+        // 2차 이름만 변경
+        val renamed = patcher.patchAppLabelOnly(clonedBytes, "업무용 메모")
+        assertTrue(renamed.summary.patchedAppLabel)
+        assertEquals(false, renamed.summary.patchedPackage)
+        assertEquals(0, renamed.summary.patchedAuthorityCount)
+
+        val reparsed = BinaryXmlDocument.parse(renamed.patchedBytes)
+        val elements = reparsed.chunks.filterIsInstance<StartElementChunk>()
+
+        val manifestEl = elements.first { reparsed.getString(it.nameIndex) == "manifest" }
+        val pkgAttr = manifestEl.attributes.first { reparsed.getString(it.nameIndex) == "package" }
+        assertEquals("com.example.note.mc1", reparsed.getStringAttributeValue(pkgAttr))
+
+        val providerEl = elements.first { reparsed.getString(it.nameIndex) == "provider" }
+        val authAttr = providerEl.attributes.first { reparsed.getString(it.nameIndex) == "authorities" }
+        assertEquals(
+            "com.example.note.mc1.fileprovider;shared.auth.mc1",
+            reparsed.getStringAttributeValue(authAttr)
+        )
+
+        val appEl = elements.first { reparsed.getString(it.nameIndex) == "application" }
+        val appLabelAttr = appEl.attributes.first { reparsed.getString(it.nameIndex) == "label" }
+        assertEquals("업무용 메모", reparsed.getStringAttributeValue(appLabelAttr))
+    }
+
     private fun buildSampleManifestAxml(useUtf8: Boolean): ByteArray {
         val strings = mutableListOf(
             "label",                                           // 0 -> ATTR_ID_LABEL

@@ -55,6 +55,8 @@ class ManifestPatcher {
             }
         }
 
+        val launcherComponentIndices = findLauncherComponentChunkIndices(doc)
+
         var patchedPackage = false
         var normalizedClassCount = 0
         var patchedAuthorityCount = 0
@@ -62,8 +64,9 @@ class ManifestPatcher {
         var patchedAppLabel = false
 
         // 2차 스캔: 실제 속성 패치
-        for (element in startElements) {
-            val tagName = doc.getString(element.nameIndex) ?: continue
+        doc.chunks.forEachIndexed { chunkIndex, chunk ->
+            val element = chunk as? StartElementChunk ?: return@forEachIndexed
+            val tagName = doc.getString(element.nameIndex) ?: return@forEachIndexed
 
             when (tagName) {
                 "manifest" -> {
@@ -168,8 +171,10 @@ class ManifestPatcher {
                     }
                 }
 
-                // 사용자 커스텀 앱 라벨 적용 (지정된 경우에만)
-                if (tagName == "application" && !request.customAppLabel.isNullOrBlank()) {
+                // 사용자 커스텀 앱 라벨 적용 (<application> 및 런처 activity/activity-alias)
+                if (!request.customAppLabel.isNullOrBlank() &&
+                    (tagName == "application" || chunkIndex in launcherComponentIndices)
+                ) {
                     val labelAttr = findAndroidAttribute(doc, element, "label", AxmlConstants.ATTR_ID_LABEL)
                     if (labelAttr != null) {
                         doc.setStringAttribute(labelAttr, request.customAppLabel)
@@ -189,6 +194,92 @@ class ManifestPatcher {
                 patchedAppLabel = patchedAppLabel
             )
         )
+    }
+
+    /**
+     * 이미 복제 설치된 앱의 패키지명·권한·Provider를 유지한 채
+     * <application> 및 런처 액티비티의 android:label만 새 이름으로 변경합니다.
+     */
+    fun patchAppLabelOnly(manifestBytes: ByteArray, newAppLabel: String): ManifestPatchResult {
+        require(newAppLabel.isNotBlank()) { "변경할 앱 이름을 입력해 주세요." }
+        val doc = BinaryXmlDocument.parse(manifestBytes)
+        val launcherComponentIndices = findLauncherComponentChunkIndices(doc)
+        var patchedAppLabel = false
+
+        doc.chunks.forEachIndexed { chunkIndex, chunk ->
+            val element = chunk as? StartElementChunk ?: return@forEachIndexed
+            val tagName = doc.getString(element.nameIndex) ?: return@forEachIndexed
+            if (tagName == "application" || chunkIndex in launcherComponentIndices) {
+                val labelAttr = findAndroidAttribute(doc, element, "label", AxmlConstants.ATTR_ID_LABEL)
+                if (labelAttr != null) {
+                    doc.setStringAttribute(labelAttr, newAppLabel.trim())
+                    patchedAppLabel = true
+                }
+            }
+        }
+
+        return ManifestPatchResult(
+            patchedBytes = doc.serialize(),
+            summary = ManifestPatchSummary(
+                patchedPackage = false,
+                normalizedClassCount = 0,
+                patchedAuthorityCount = 0,
+                patchedPermissionCount = 0,
+                patchedAppLabel = patchedAppLabel
+            )
+        )
+    }
+
+    /**
+     * MAIN + LAUNCHER 인텐트 필터를 가진 <activity> / <activity-alias> 청크 인덱스를 탐색합니다.
+     */
+    private fun findLauncherComponentChunkIndices(doc: BinaryXmlDocument): Set<Int> {
+        val result = mutableSetOf<Int>()
+        var activeComponentIndex: Int? = null
+        var componentDepth = 0
+        var hasMainAction = false
+        var hasLauncherCategory = false
+
+        doc.chunks.forEachIndexed { idx, chunk ->
+            when (chunk) {
+                is StartElementChunk -> {
+                    val tagName = doc.getString(chunk.nameIndex)
+                    if (activeComponentIndex == null && (tagName == "activity" || tagName == "activity-alias")) {
+                        activeComponentIndex = idx
+                        componentDepth = 1
+                        hasMainAction = false
+                        hasLauncherCategory = false
+                    } else if (activeComponentIndex != null) {
+                        componentDepth++
+                        if (tagName == "action") {
+                            val nameVal = findAndroidAttribute(doc, chunk, "name", AxmlConstants.ATTR_ID_NAME)
+                                ?.let { doc.getStringAttributeValue(it) }
+                            if (nameVal == "android.intent.action.MAIN") hasMainAction = true
+                        } else if (tagName == "category") {
+                            val nameVal = findAndroidAttribute(doc, chunk, "name", AxmlConstants.ATTR_ID_NAME)
+                                ?.let { doc.getStringAttributeValue(it) }
+                            if (nameVal == "android.intent.category.LAUNCHER") hasLauncherCategory = true
+                        }
+                    }
+                }
+
+                is RawChunk -> {
+                    if (chunk.type == AxmlConstants.RES_XML_END_ELEMENT_TYPE && activeComponentIndex != null) {
+                        componentDepth--
+                        if (componentDepth <= 0) {
+                            if (hasMainAction && hasLauncherCategory) {
+                                result.add(activeComponentIndex!!)
+                            }
+                            activeComponentIndex = null
+                            componentDepth = 0
+                        }
+                    }
+                }
+
+                else -> Unit
+            }
+        }
+        return result
     }
 
     private fun findAndroidAttribute(

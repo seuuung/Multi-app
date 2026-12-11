@@ -21,6 +21,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.MoreHoriz
 import androidx.compose.foundation.border
 import androidx.compose.material.icons.automirrored.rounded.OpenInNew
@@ -77,6 +78,7 @@ fun WebContainerScreen(
         useDesktopMode: Boolean,
         accentColorHex: Long
     ) -> Unit,
+    onUpdateProfile: (WebProfile, String, String, Boolean) -> Unit,
     onOpenProfile: (WebProfile) -> Unit,
     onPinShortcut: (WebProfile) -> Unit,
     onDeleteProfile: (WebProfile) -> Unit
@@ -88,6 +90,7 @@ fun WebContainerScreen(
     var draftDesktopMode by remember { mutableStateOf(false) }
     var draftColor by remember { mutableLongStateOf(0xFF3182F6) }
     var actionProfile by remember { mutableStateOf<WebProfile?>(null) }
+    var editingProfile by remember { mutableStateOf<WebProfile?>(null) }
 
     fun openCreateWithPreset(preset: WebServicePreset) {
         val existingCount = profiles.count { it.presetId == preset.id }
@@ -437,6 +440,14 @@ fun WebContainerScreen(
                     onOpenProfile(selected)
                 }
                 WebSheetActionRow(
+                    icon = Icons.Rounded.Edit,
+                    label = "프로필 이름·주소 편집",
+                    tint = AppTheme.colors.textPrimary
+                ) {
+                    actionProfile = null
+                    editingProfile = selected
+                }
+                WebSheetActionRow(
                     icon = Icons.Rounded.PushPin,
                     label = "홈 화면 바로가기 추가",
                     tint = AppTheme.colors.textPrimary
@@ -453,6 +464,84 @@ fun WebContainerScreen(
                     onDeleteProfile(selected)
                 }
                 Spacer(modifier = Modifier.height(8.dp))
+            }
+        }
+    }
+
+    // 프로필 편집 바텀시트
+    val targetEdit = editingProfile
+    if (targetEdit != null) {
+        var editName by remember(targetEdit.id) { mutableStateOf(targetEdit.displayName) }
+        var editUrl by remember(targetEdit.id) { mutableStateOf(targetEdit.url) }
+        var editDesktop by remember(targetEdit.id) { mutableStateOf(targetEdit.useDesktopMode) }
+
+        ModalBottomSheet(
+            onDismissRequest = { editingProfile = null },
+            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+            containerColor = AppTheme.colors.surface,
+            shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
+            dragHandle = { AppleSheetHandle() }
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .navigationBarsPadding()
+                    .padding(horizontal = 22.dp, vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(16.dp)
+            ) {
+                Text(
+                    text = "웹 프로필 편집",
+                    style = MaterialTheme.typography.titleLarge,
+                    color = AppTheme.colors.textPrimary
+                )
+                TossTextField(
+                    label = "프로필 이름",
+                    value = editName,
+                    onValueChange = { editName = it },
+                    helperText = "로그인 세션과 쿠키는 그대로 유지돼요."
+                )
+                TossTextField(
+                    label = "시작 주소 (URL)",
+                    value = editUrl,
+                    onValueChange = { editUrl = it }
+                )
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(AppTheme.colors.inputBackground)
+                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "데스크톱 모드로 열기",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = AppTheme.colors.textPrimary
+                    )
+                    Switch(
+                        checked = editDesktop,
+                        onCheckedChange = { editDesktop = it },
+                        colors = SwitchDefaults.colors(
+                            checkedThumbColor = Color.White,
+                            checkedTrackColor = AppTheme.colors.accent
+                        )
+                    )
+                }
+                TossPrimaryButton(
+                    text = "저장하기",
+                    enabled = editName.isNotBlank() && editUrl.isNotBlank(),
+                    onClick = {
+                        onUpdateProfile(targetEdit, editName, editUrl, editDesktop)
+                        editingProfile = null
+                    }
+                )
+                TossSecondaryButton(
+                    text = "취소",
+                    onClick = { editingProfile = null },
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Spacer(modifier = Modifier.height(6.dp))
             }
         }
     }
