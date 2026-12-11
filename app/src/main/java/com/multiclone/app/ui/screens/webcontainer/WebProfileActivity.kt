@@ -134,6 +134,8 @@ class WebProfileActivity : FragmentActivity() {
     private lateinit var adBlockManager: AdBlockManager
 
     private var activeProfileKey: String? = null
+    var isHiddenProfileWindow: Boolean = false
+        private set
     private var activeWebView: WebView? = null
     private var activeChildPopupWebView: WebView? = null
     @Volatile
@@ -197,6 +199,11 @@ class WebProfileActivity : FragmentActivity() {
             }
 
             applyTaskDescription(verifiedProfile.displayName, verifiedProfile.accentColorHex.toInt())
+            isHiddenProfileWindow = verifiedProfile.isHidden
+            if (verifiedProfile.isHidden) {
+                PrivacyConfigStore.applyWindowSecurity(window, true)
+                applyExcludeFromRecents(true)
+            }
             activeProfileKey = verifiedProfile.profileKey
 
             val container = (application as MultiCloneApplication).container
@@ -205,26 +212,32 @@ class WebProfileActivity : FragmentActivity() {
                 MultiCloneTheme {
                     val privacyPrefs by container.privacyConfigStore.preferences.collectAsStateWithLifecycle()
                     val isUnlocked by container.appLockSessionTracker.isUnlocked.collectAsStateWithLifecycle()
+                    val isVaultUnlocked by container.hiddenVaultSessionTracker.isUnlocked.collectAsStateWithLifecycle()
                     var lockError by remember { mutableStateOf<String?>(null) }
 
-                    LaunchedEffect(privacyPrefs.secureWindowEnabled) {
-                        PrivacyConfigStore.applyWindowSecurity(window, privacyPrefs.secureWindowEnabled)
+                    val enforceSecureWindow = privacyPrefs.secureWindowEnabled || verifiedProfile.isHidden
+                    LaunchedEffect(enforceSecureWindow) {
+                        PrivacyConfigStore.applyWindowSecurity(window, enforceSecureWindow)
                     }
 
-                    val requiresLock = privacyPrefs.biometricLockEnabled && !isUnlocked
+                    val requiresAppLock = privacyPrefs.biometricLockEnabled && !isUnlocked
+                    val requiresVaultLock = verifiedProfile.isHidden && !isVaultUnlocked
+                    val requiresLock = requiresAppLock || requiresVaultLock
 
                     val triggerUnlock: () -> Unit = {
                         lockError = null
                         if (!BiometricAuthHelper.canAuthenticate(this@WebProfileActivity)) {
-                            container.appLockSessionTracker.markUnlocked()
+                            if (requiresAppLock) container.appLockSessionTracker.markUnlocked()
+                            if (requiresVaultLock) container.hiddenVaultSessionTracker.markUnlocked()
                         } else {
                             BiometricAuthHelper.authenticate(
                                 activity = this@WebProfileActivity,
-                                title = verifiedProfile.displayName,
+                                title = if (verifiedProfile.isHidden) "숨겨진 웹 프로필" else verifiedProfile.displayName,
                                 subtitle = "지문 또는 기기 잠금으로 본인 확인 후 열 수 있어요.",
                                 onSuccess = {
                                     lockError = null
-                                    container.appLockSessionTracker.markUnlocked()
+                                    if (requiresAppLock) container.appLockSessionTracker.markUnlocked()
+                                    if (requiresVaultLock) container.hiddenVaultSessionTracker.markUnlocked()
                                 },
                                 onError = { err ->
                                     lockError = err
@@ -241,7 +254,7 @@ class WebProfileActivity : FragmentActivity() {
 
                     if (requiresLock) {
                         BiometricLockGateScreen(
-                            title = verifiedProfile.displayName,
+                            title = if (verifiedProfile.isHidden) "숨겨진 웹 프로필" else verifiedProfile.displayName,
                             subtitle = "지문 또는 기기 잠금으로 본인 확인 후 웹 프로필을 열 수 있어요.",
                             errorMessage = lockError,
                             onRequestAuthenticate = triggerUnlock
@@ -252,6 +265,7 @@ class WebProfileActivity : FragmentActivity() {
                             navigationStateStore = navigationStateStore,
                             adBlockManager = adBlockManager,
                             isMultiProfileSupported = profileManager.isMultiProfileSupported(),
+                            allowPinShortcut = !verifiedProfile.isHidden,
                             onPinShortcut = {
                                 val requested = shortcutManager.requestPinShortcut(verifiedProfile)
                                 val msg = if (requested) {
@@ -271,6 +285,10 @@ class WebProfileActivity : FragmentActivity() {
 
     override fun onResume() {
         super.onResume()
+        if (isHiddenProfileWindow) {
+            PrivacyConfigStore.applyWindowSecurity(window, true)
+            applyExcludeFromRecents(true)
+        }
         activeWebView?.onResume()
         activeChildPopupWebView?.onResume()
     }
@@ -304,6 +322,13 @@ class WebProfileActivity : FragmentActivity() {
         )
     }
 
+    private fun applyExcludeFromRecents(exclude: Boolean) {
+        runCatching {
+            val am = getSystemService(ActivityManager::class.java)
+            am?.appTasks?.firstOrNull()?.setExcludeFromRecents(exclude)
+        }
+    }
+
     private fun applyTaskDescription(label: String, primaryColor: Int) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             setTaskDescription(
@@ -326,6 +351,7 @@ class WebProfileActivity : FragmentActivity() {
         navigationStateStore: WebNavigationStateStore,
         adBlockManager: AdBlockManager,
         isMultiProfileSupported: Boolean,
+        allowPinShortcut: Boolean,
         onPinShortcut: () -> Unit,
         onClose: () -> Unit
     ) {
@@ -689,16 +715,18 @@ class WebProfileActivity : FragmentActivity() {
                             )
                         }
 
-                        IconButton(
-                            onClick = onPinShortcut,
-                            modifier = Modifier.size(32.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.PushPin,
-                                contentDescription = "홈 화면 고정",
-                                tint = AppTheme.colors.textSecondary,
-                                modifier = Modifier.size(18.dp)
-                            )
+                        if (allowPinShortcut) {
+                            IconButton(
+                                onClick = onPinShortcut,
+                                modifier = Modifier.size(32.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.PushPin,
+                                    contentDescription = "홈 화면 고정",
+                                    tint = AppTheme.colors.textSecondary,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
                         }
 
                         IconButton(
@@ -1600,6 +1628,9 @@ class WebProfileActivity : FragmentActivity() {
                 putExtra(EXTRA_PROFILE_KEY, profile.profileKey)
                 addFlags(Intent.FLAG_ACTIVITY_NEW_DOCUMENT)
                 addFlags(Intent.FLAG_ACTIVITY_MULTIPLE_TASK)
+                if (profile.isHidden) {
+                    addFlags(Intent.FLAG_ACTIVITY_EXCLUDE_FROM_RECENTS)
+                }
             }
         }
     }

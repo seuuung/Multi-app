@@ -20,6 +20,7 @@ import com.multiclone.app.engine.web.WebProfileManager
 import com.multiclone.app.engine.web.WebShortcutManager
 import com.multiclone.app.engine.web.adblock.AdBlockManager
 import com.multiclone.app.engine.workprofile.WorkProfileManager
+import com.multiclone.app.ui.screens.webcontainer.WebProfileActivity
 
 class AppContainer(application: Application) {
     val selfPackageName: String = application.packageName
@@ -57,6 +58,7 @@ class AppContainer(application: Application) {
 
     val privacyConfigStore = PrivacyConfigStore(application)
     val appLockSessionTracker = AppLockSessionTracker()
+    val hiddenVaultSessionTracker = AppLockSessionTracker()
 }
 
 class MultiCloneApplication : Application() {
@@ -77,12 +79,14 @@ class MultiCloneApplication : Application() {
 
             override fun onActivityStarted(activity: Activity) {
                 container.appLockSessionTracker.onActivityStarted()
+                container.hiddenVaultSessionTracker.onActivityStarted()
             }
 
             override fun onActivityResumed(activity: Activity) {
+                val forceSecure = (activity as? WebProfileActivity)?.isHiddenProfileWindow == true
                 PrivacyConfigStore.applyWindowSecurity(
                     activity.window,
-                    container.privacyConfigStore.isSecureWindowEnabled()
+                    container.privacyConfigStore.isSecureWindowEnabled() || forceSecure
                 )
             }
 
@@ -90,6 +94,7 @@ class MultiCloneApplication : Application() {
 
             override fun onActivityStopped(activity: Activity) {
                 container.appLockSessionTracker.onActivityStopped(activity.isChangingConfigurations)
+                container.hiddenVaultSessionTracker.onActivityStopped(activity.isChangingConfigurations)
             }
 
             override fun onActivitySaveInstanceState(activity: Activity, outState: Bundle) = Unit

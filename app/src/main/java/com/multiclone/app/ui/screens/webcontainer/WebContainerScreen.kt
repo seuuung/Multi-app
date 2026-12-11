@@ -22,10 +22,14 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material.icons.rounded.LockOpen
 import androidx.compose.material.icons.rounded.MoreHoriz
 import androidx.compose.foundation.border
 import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.PushPin
+import androidx.compose.material.icons.rounded.Visibility
+import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -70,15 +74,20 @@ import com.multiclone.app.ui.theme.AppTheme
 fun WebContainerScreen(
     modifier: Modifier = Modifier,
     profiles: List<WebProfile>,
+    hiddenProfiles: List<WebProfile>,
+    isHiddenVaultUnlocked: Boolean,
     isMultiProfileSupported: Boolean,
+    onToggleHiddenVault: () -> Unit,
     onCreateProfile: (
         displayName: String,
         url: String,
         presetId: String?,
         useDesktopMode: Boolean,
-        accentColorHex: Long
+        accentColorHex: Long,
+        isHidden: Boolean
     ) -> Unit,
     onUpdateProfile: (WebProfile, String, String, Boolean) -> Unit,
+    onToggleProfileHidden: (WebProfile, Boolean) -> Unit,
     onOpenProfile: (WebProfile) -> Unit,
     onPinShortcut: (WebProfile) -> Unit,
     onDeleteProfile: (WebProfile) -> Unit
@@ -89,16 +98,19 @@ fun WebContainerScreen(
     var draftPresetId by remember { mutableStateOf<String?>(null) }
     var draftDesktopMode by remember { mutableStateOf(false) }
     var draftColor by remember { mutableLongStateOf(0xFF3182F6) }
+    var draftHidden by remember { mutableStateOf(false) }
     var actionProfile by remember { mutableStateOf<WebProfile?>(null) }
     var editingProfile by remember { mutableStateOf<WebProfile?>(null) }
 
     fun openCreateWithPreset(preset: WebServicePreset) {
-        val existingCount = profiles.count { it.presetId == preset.id }
+        val existingCount = profiles.count { it.presetId == preset.id } +
+            hiddenProfiles.count { it.presetId == preset.id }
         draftName = if (existingCount == 0) preset.name else "${preset.name} ${existingCount + 1}"
         draftUrl = preset.url
         draftPresetId = preset.id
         draftDesktopMode = preset.defaultDesktopMode
         draftColor = preset.accentColorHex
+        draftHidden = false
         showCreateSheet = true
     }
 
@@ -108,6 +120,7 @@ fun WebContainerScreen(
         draftPresetId = null
         draftDesktopMode = false
         draftColor = 0xFF3182F6
+        draftHidden = false
         showCreateSheet = true
     }
 
@@ -125,26 +138,64 @@ fun WebContainerScreen(
                 subtitle = "계정마다 완전히 분리된 독립 세션으로 실행해요",
                 trailing = {
                     Row(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(12.dp))
-                            .background(AppTheme.colors.accentTint)
-                            .tossPressClickable { openCreateCustom() }
-                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Add,
-                            contentDescription = null,
-                            tint = AppTheme.colors.accent,
-                            modifier = Modifier.size(16.dp)
-                        )
-                        Spacer(modifier = Modifier.width(4.dp))
-                        Text(
-                            text = "직접 입력",
-                            style = MaterialTheme.typography.labelMedium,
-                            fontWeight = FontWeight.SemiBold,
-                            color = AppTheme.colors.accent
-                        )
+                        Box(
+                            modifier = Modifier
+                                .size(34.dp)
+                                .clip(RoundedCornerShape(11.dp))
+                                .background(
+                                    if (isHiddenVaultUnlocked) {
+                                        AppTheme.colors.accentTint
+                                    } else {
+                                        AppTheme.colors.surface
+                                    }
+                                )
+                                .tossPressClickable(onClick = onToggleHiddenVault),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = if (isHiddenVaultUnlocked) {
+                                    Icons.Rounded.LockOpen
+                                } else {
+                                    Icons.Rounded.Lock
+                                },
+                                contentDescription = if (isHiddenVaultUnlocked) {
+                                    "숨김 공간 잠그기"
+                                } else {
+                                    "숨김 공간 열기"
+                                },
+                                tint = if (isHiddenVaultUnlocked) {
+                                    AppTheme.colors.accent
+                                } else {
+                                    AppTheme.colors.textSecondary
+                                },
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                        Row(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(AppTheme.colors.accentTint)
+                                .tossPressClickable { openCreateCustom() }
+                                .padding(horizontal = 12.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Add,
+                                contentDescription = null,
+                                tint = AppTheme.colors.accent,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text(
+                                text = "직접 입력",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = AppTheme.colors.accent
+                            )
+                        }
                     }
                 }
             )
@@ -207,6 +258,99 @@ fun WebContainerScreen(
                             }
                             repeat(4 - rowPresets.size) {
                                 Spacer(modifier = Modifier.weight(1f))
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // 본인 확인 후에만 표시되는 숨겨진 프로필 섹션
+        if (isHiddenVaultUnlocked) {
+            item {
+                Column(modifier = Modifier.padding(horizontal = 20.dp)) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 4.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "숨겨진 프로필 ${hiddenProfiles.size}개",
+                            style = MaterialTheme.typography.titleLarge,
+                            color = AppTheme.colors.textPrimary
+                        )
+                        Text(
+                            text = "잠그기",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = AppTheme.colors.accent,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(8.dp))
+                                .clickable(onClick = onToggleHiddenVault)
+                                .padding(horizontal = 8.dp, vertical = 4.dp)
+                        )
+                    }
+                    Spacer(modifier = Modifier.height(10.dp))
+
+                    if (hiddenProfiles.isEmpty()) {
+                        TossSectionCard {
+                            Text(
+                                text = "숨겨진 웹 프로필이 없어요",
+                                style = MaterialTheme.typography.titleMedium,
+                                color = AppTheme.colors.textPrimary
+                            )
+                            Spacer(modifier = Modifier.height(4.dp))
+                            Text(
+                                text = "프로필 더보기(⋯)에서 '숨기기'를 누르거나 새 프로필 생성 시 숨김 옵션을 켜면 여기에 보관돼요.",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = AppTheme.colors.textSecondary
+                            )
+                        }
+                    } else {
+                        AppleGroupedSurface {
+                            hiddenProfiles.forEachIndexed { index, profile ->
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clickable { onOpenProfile(profile) }
+                                        .padding(horizontal = 18.dp, vertical = 14.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    WebProfileAvatar(
+                                        label = profile.displayName,
+                                        accentColorHex = profile.accentColorHex,
+                                        size = 44.dp
+                                    )
+                                    Spacer(modifier = Modifier.width(14.dp))
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = profile.displayName,
+                                            style = MaterialTheme.typography.titleMedium,
+                                            color = AppTheme.colors.textPrimary,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        Spacer(modifier = Modifier.height(2.dp))
+                                        Text(
+                                            text = "${profile.url.removePrefix("https://").removePrefix("http://").trimEnd('/')} · 최근 앱 제외",
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            color = AppTheme.colors.textSecondary,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                    IconButton(onClick = { actionProfile = profile }) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.MoreHoriz,
+                                            contentDescription = "더보기",
+                                            tint = AppTheme.colors.textTertiary
+                                        )
+                                    }
+                                }
+                                if (index < hiddenProfiles.lastIndex) {
+                                    TossHairlineDivider(startIndent = 76.dp)
+                                }
                             }
                         }
                     }
@@ -366,6 +510,38 @@ fun WebContainerScreen(
                     )
                 }
 
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(AppTheme.colors.inputBackground)
+                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "숨겨진 프로필로 만들기",
+                            style = MaterialTheme.typography.titleMedium,
+                            color = AppTheme.colors.textPrimary
+                        )
+                        Text(
+                            text = "목록·최근 앱에서 숨기고 본인 확인 후에만 열어요",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = AppTheme.colors.textSecondary
+                        )
+                    }
+                    Spacer(modifier = Modifier.width(10.dp))
+                    Switch(
+                        checked = draftHidden,
+                        onCheckedChange = { draftHidden = it },
+                        colors = SwitchDefaults.colors(
+                            checkedThumbColor = Color.White,
+                            checkedTrackColor = AppTheme.colors.accent
+                        )
+                    )
+                }
+
                 TossPrimaryButton(
                     text = "프로필 만들기",
                     enabled = draftName.isNotBlank() && draftUrl.isNotBlank(),
@@ -375,7 +551,8 @@ fun WebContainerScreen(
                             draftUrl,
                             draftPresetId,
                             draftDesktopMode,
-                            draftColor
+                            draftColor,
+                            draftHidden
                         )
                         showCreateSheet = false
                     }
@@ -448,12 +625,22 @@ fun WebContainerScreen(
                     editingProfile = selected
                 }
                 WebSheetActionRow(
-                    icon = Icons.Rounded.PushPin,
-                    label = "홈 화면 바로가기 추가",
+                    icon = if (selected.isHidden) Icons.Rounded.Visibility else Icons.Rounded.VisibilityOff,
+                    label = if (selected.isHidden) "숨김 해제 (일반 목록으로 이동)" else "숨기기 (나만 보기)",
                     tint = AppTheme.colors.textPrimary
                 ) {
                     actionProfile = null
-                    onPinShortcut(selected)
+                    onToggleProfileHidden(selected, !selected.isHidden)
+                }
+                if (!selected.isHidden) {
+                    WebSheetActionRow(
+                        icon = Icons.Rounded.PushPin,
+                        label = "홈 화면 바로가기 추가",
+                        tint = AppTheme.colors.textPrimary
+                    ) {
+                        actionProfile = null
+                        onPinShortcut(selected)
+                    }
                 }
                 WebSheetActionRow(
                     icon = Icons.Rounded.DeleteOutline,

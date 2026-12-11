@@ -158,6 +158,22 @@ class MainActivity : FragmentActivity() {
                         onToggleBiometricLock = { desiredEnabled ->
                             handleToggleBiometricLock(desiredEnabled)
                         },
+                        onToggleHiddenVault = {
+                            handleToggleHiddenVault()
+                        },
+                        onSetWebProfileHidden = { profile, hidden ->
+                            handleSetWebProfileHidden(profile, hidden)
+                        },
+                        onCreateWebProfile = { displayName, url, presetId, useDesktopMode, accentColorHex, isHidden ->
+                            handleCreateWebProfile(
+                                displayName = displayName,
+                                url = url,
+                                presetId = presetId,
+                                useDesktopMode = useDesktopMode,
+                                accentColorHex = accentColorHex,
+                                isHidden = isHidden
+                            )
+                        },
                         onProvisionWorkProfile = {
                             runCatching {
                                 workProfileProvisionLauncher.launch(viewModel.buildProvisionWorkProfileIntent())
@@ -220,6 +236,70 @@ class MainActivity : FragmentActivity() {
         )
     }
 
+    private fun handleToggleHiddenVault() {
+        if (viewModel.isHiddenVaultUnlocked.value) {
+            viewModel.lockHiddenVault()
+            return
+        }
+        if (!BiometricAuthHelper.canAuthenticate(this)) {
+            Toast.makeText(
+                this,
+                "숨김 공간을 사용하려면 기기에 지문 또는 화면 잠금을 먼저 설정해 주세요.",
+                Toast.LENGTH_LONG
+            ).show()
+            return
+        }
+        BiometricAuthHelper.authenticate(
+            activity = this,
+            title = "숨김 공간 열기",
+            subtitle = "지문 또는 기기 잠금으로 본인 확인 후 열 수 있어요.",
+            onSuccess = {
+                viewModel.unlockHiddenVault()
+            },
+            onError = { err ->
+                Toast.makeText(this, "인증이 취소되었습니다: $err", Toast.LENGTH_SHORT).show()
+            }
+        )
+    }
+
+    private fun handleSetWebProfileHidden(profile: WebProfile, hidden: Boolean) {
+        if (hidden && !BiometricAuthHelper.canAuthenticate(this)) {
+            Toast.makeText(
+                this,
+                "숨김 기능을 사용하려면 기기에 지문 또는 화면 잠금을 먼저 설정해 주세요.",
+                Toast.LENGTH_LONG
+            ).show()
+            return
+        }
+        viewModel.setWebProfileHidden(profile, hidden)
+    }
+
+    private fun handleCreateWebProfile(
+        displayName: String,
+        url: String,
+        presetId: String?,
+        useDesktopMode: Boolean,
+        accentColorHex: Long,
+        isHidden: Boolean
+    ) {
+        if (isHidden && !BiometricAuthHelper.canAuthenticate(this)) {
+            Toast.makeText(
+                this,
+                "숨겨진 프로필을 만들려면 기기에 지문 또는 화면 잠금을 먼저 설정해 주세요.",
+                Toast.LENGTH_LONG
+            ).show()
+            return
+        }
+        viewModel.createWebProfile(
+            displayName = displayName,
+            url = url,
+            presetId = presetId,
+            useDesktopMode = useDesktopMode,
+            accentColorHex = accentColorHex,
+            isHidden = isHidden
+        )
+    }
+
     override fun onResume() {
         super.onResume()
         viewModel.refreshSettings()
@@ -262,6 +342,9 @@ private fun MultiCloneRoot(
     onOpenWebProfile: (WebProfile) -> Unit,
     onOpenInstallPermissionSettings: () -> Unit,
     onToggleBiometricLock: (Boolean) -> Unit,
+    onToggleHiddenVault: () -> Unit,
+    onSetWebProfileHidden: (WebProfile, Boolean) -> Unit,
+    onCreateWebProfile: (String, String, String?, Boolean, Long, Boolean) -> Unit,
     onProvisionWorkProfile: () -> Unit,
     onOpenWorkProfileSettings: () -> Unit,
     onStartConfirmInstall: (Intent) -> Unit,
@@ -287,7 +370,11 @@ private fun MultiCloneRoot(
     val updateState by viewModel.updateState.collectAsStateWithLifecycle()
     val workProfileState by viewModel.workProfileState.collectAsStateWithLifecycle()
     val privacyPreferences by viewModel.privacyPreferences.collectAsStateWithLifecycle()
+    val isHiddenVaultUnlocked by viewModel.isHiddenVaultUnlocked.collectAsStateWithLifecycle()
     val adBlockState by viewModel.adBlockState.collectAsStateWithLifecycle()
+
+    val visibleWebProfiles = remember(webProfiles) { webProfiles.filterNot { it.isHidden } }
+    val hiddenWebProfiles = remember(webProfiles) { webProfiles.filter { it.isHidden } }
 
     LaunchedEffect(Unit) {
         viewModel.toastMessages.collect { onShowToast(it) }
@@ -316,7 +403,7 @@ private fun MultiCloneRoot(
                     modifier = Modifier.padding(bottom = innerPadding.calculateBottomPadding()),
                     clonedApps = clonedApps,
                     clonedAppStatuses = clonedAppStatuses,
-                    webProfiles = webProfiles,
+                    webProfiles = visibleWebProfiles,
                     isMultiProfileSupported = settingsState.isMultiProfileSupported,
                     canInstallPackages = settingsState.canInstallPackages,
                     renameDraft = renameDraft,
@@ -337,6 +424,7 @@ private fun MultiCloneRoot(
                     onRemoveClonedRecord = viewModel::deleteClonedRecord,
                     onOpenWebProfile = onOpenWebProfile,
                     onUpdateWebProfile = viewModel::updateWebProfile,
+                    onHideWebProfile = { profile -> onSetWebProfileHidden(profile, true) },
                     onPinWebShortcut = viewModel::requestPinWebShortcut,
                     onDeleteWebProfile = viewModel::deleteWebProfile,
                     onNavigateToAppClone = { selectedTab = MainTab.APP_CLONE },
@@ -373,10 +461,14 @@ private fun MultiCloneRoot(
 
                 MainTab.WEB_CONTAINER -> WebContainerScreen(
                     modifier = Modifier.padding(bottom = innerPadding.calculateBottomPadding()),
-                    profiles = webProfiles,
+                    profiles = visibleWebProfiles,
+                    hiddenProfiles = hiddenWebProfiles,
+                    isHiddenVaultUnlocked = isHiddenVaultUnlocked,
                     isMultiProfileSupported = settingsState.isMultiProfileSupported,
-                    onCreateProfile = viewModel::createWebProfile,
+                    onToggleHiddenVault = onToggleHiddenVault,
+                    onCreateProfile = onCreateWebProfile,
                     onUpdateProfile = viewModel::updateWebProfile,
+                    onToggleProfileHidden = onSetWebProfileHidden,
                     onOpenProfile = onOpenWebProfile,
                     onPinShortcut = viewModel::requestPinWebShortcut,
                     onDeleteProfile = viewModel::deleteWebProfile

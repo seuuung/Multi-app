@@ -116,6 +116,7 @@ class MultiCloneViewModel(
 
     val privacyPreferences: StateFlow<PrivacyPreferences> = container.privacyConfigStore.preferences
     val isAppUnlocked: StateFlow<Boolean> = container.appLockSessionTracker.isUnlocked
+    val isHiddenVaultUnlocked: StateFlow<Boolean> = container.hiddenVaultSessionTracker.isUnlocked
     val adBlockState: StateFlow<AdBlockUiState> = container.adBlockManager.state
 
     private val _toastMessages = MutableSharedFlow<String>(extraBufferCapacity = 8)
@@ -699,12 +700,39 @@ class MultiCloneViewModel(
         }
     }
 
+    fun unlockHiddenVault() {
+        container.hiddenVaultSessionTracker.markUnlocked()
+    }
+
+    fun lockHiddenVault() {
+        container.hiddenVaultSessionTracker.lockNow()
+    }
+
+    fun setWebProfileHidden(profile: WebProfile, hidden: Boolean) {
+        viewModelScope.launch {
+            runCatching {
+                container.webProfileRepository.setProfileHidden(profile.id, hidden)
+            }.onSuccess {
+                _toastMessages.tryEmit(
+                    if (hidden) {
+                        "'${profile.displayName}' 프로필을 숨김 공간으로 이동했습니다."
+                    } else {
+                        "'${profile.displayName}' 프로필의 숨김을 해제했습니다."
+                    }
+                )
+            }.onFailure { err ->
+                _toastMessages.tryEmit("숨김 상태 변경 실패: ${err.message}")
+            }
+        }
+    }
+
     fun createWebProfile(
         displayName: String,
         url: String,
         presetId: String? = null,
         useDesktopMode: Boolean = false,
-        accentColorHex: Long = 0xFF1A56DB
+        accentColorHex: Long = 0xFF1A56DB,
+        isHidden: Boolean = false
     ) {
         if (displayName.isBlank()) {
             _toastMessages.tryEmit("프로필 이름을 입력해 주세요.")
@@ -717,11 +745,13 @@ class MultiCloneViewModel(
                     url = url,
                     presetId = presetId,
                     useDesktopMode = useDesktopMode,
-                    accentColorHex = accentColorHex
+                    accentColorHex = accentColorHex,
+                    isHidden = isHidden
                 )
             }.onSuccess {
                 refreshSettings()
-                _toastMessages.tryEmit("웹 프로필 '${it.displayName}'이 생성되었습니다.")
+                val suffix = if (isHidden) " (숨김 공간에 저장)" else ""
+                _toastMessages.tryEmit("웹 프로필 '${it.displayName}'이 생성되었습니다.$suffix")
             }.onFailure { err ->
                 _toastMessages.tryEmit("웹 프로필 생성 실패: ${err.message}")
             }

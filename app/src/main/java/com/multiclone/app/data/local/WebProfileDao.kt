@@ -24,6 +24,9 @@ interface WebProfileDao {
     @Update
     suspend fun update(entity: WebProfileEntity)
 
+    @Query("UPDATE web_profiles SET isHidden = :isHidden WHERE id = :id")
+    suspend fun updateHidden(id: Long, isHidden: Boolean)
+
     @Query("DELETE FROM web_profiles WHERE id = :id")
     suspend fun deleteById(id: Long)
 }

@@ -23,7 +23,8 @@ class WebProfileRepository(
         url: String,
         presetId: String? = null,
         useDesktopMode: Boolean = false,
-        accentColorHex: Long = 0xFF1A56DB
+        accentColorHex: Long = 0xFF1A56DB,
+        isHidden: Boolean = false
     ): WebProfile {
         val normalizedUrl = normalizeUrl(url)
         val profileKey = "mc_web_${UUID.randomUUID().toString().replace("-", "").take(16)}"
@@ -34,6 +35,7 @@ class WebProfileRepository(
             presetId = presetId,
             useDesktopMode = useDesktopMode,
             accentColorHex = accentColorHex,
+            isHidden = isHidden,
             createdAtMillis = System.currentTimeMillis()
         )
         val id = dao.insert(entity)
@@ -50,9 +52,14 @@ class WebProfileRepository(
                 presetId = profile.presetId,
                 useDesktopMode = profile.useDesktopMode,
                 accentColorHex = profile.accentColorHex,
+                isHidden = profile.isHidden,
                 createdAtMillis = profile.createdAtMillis
             )
         )
+    }
+
+    suspend fun setProfileHidden(id: Long, isHidden: Boolean) {
+        dao.updateHidden(id, isHidden)
     }
 
     suspend fun deleteProfile(id: Long) {
@@ -82,5 +89,6 @@ private fun WebProfileEntity.toDomain(): WebProfile = WebProfile(
     presetId = presetId,
     useDesktopMode = useDesktopMode,
     accentColorHex = accentColorHex,
+    isHidden = isHidden,
     createdAtMillis = createdAtMillis
 )

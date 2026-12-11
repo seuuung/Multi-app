@@ -28,6 +28,7 @@ import androidx.compose.material.icons.rounded.MoreHoriz
 import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.PushPin
 import androidx.compose.material.icons.rounded.SystemUpdateAlt
+import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -101,6 +102,7 @@ fun HomeScreen(
     onRemoveClonedRecord: (Long) -> Unit,
     onOpenWebProfile: (WebProfile) -> Unit,
     onUpdateWebProfile: (WebProfile, String, String, Boolean) -> Unit,
+    onHideWebProfile: (WebProfile) -> Unit,
     onPinWebShortcut: (WebProfile) -> Unit,
     onDeleteWebProfile: (WebProfile) -> Unit,
     onNavigateToAppClone: () -> Unit,
@@ -328,6 +330,15 @@ fun HomeScreen(
                     onClick = {
                         actionWebProfile = null
                         editingWebProfile = targetWeb
+                    }
+                )
+                SheetActionItem(
+                    icon = Icons.Rounded.VisibilityOff,
+                    label = "숨기기 (나만 보기)",
+                    tint = AppTheme.colors.textPrimary,
+                    onClick = {
+                        actionWebProfile = null
+                        onHideWebProfile(targetWeb)
                     }
                 )
                 SheetActionItem(
