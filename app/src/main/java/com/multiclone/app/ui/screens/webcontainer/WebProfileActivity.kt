@@ -85,6 +85,7 @@ import com.multiclone.app.MultiCloneApplication
 import com.multiclone.app.domain.model.WebProfile
 import com.multiclone.app.engine.security.BiometricAuthHelper
 import com.multiclone.app.engine.security.PrivacyConfigStore
+import com.multiclone.app.engine.web.WebNavigationStateStore
 import com.multiclone.app.engine.web.WebProfileManager
 import com.multiclone.app.engine.web.WebShortcutManager
 import com.multiclone.app.engine.web.WebUrlResolver
@@ -101,6 +102,15 @@ class WebProfileActivity : FragmentActivity() {
 
     private val profileManager = WebProfileManager()
     private lateinit var shortcutManager: WebShortcutManager
+    private lateinit var navigationStateStore: WebNavigationStateStore
+
+    private var activeProfileKey: String? = null
+    private var activeWebView: WebView? = null
+    private var latestVisitedUrl: String? = null
+    private var latestScrollX: Int = 0
+    private var latestScrollY: Int = 0
+    private var isAwaitingInitialScrollRestore: Boolean = false
+    private var pendingScrollSaveRunnable: Runnable? = null
 
     private var filePathCallback: ValueCallback<Array<Uri>>? = null
 
@@ -119,6 +129,7 @@ class WebProfileActivity : FragmentActivity() {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         shortcutManager = WebShortcutManager(this)
+        navigationStateStore = (application as MultiCloneApplication).container.webNavigationStateStore
 
         val profileKey = intent.getStringExtra(EXTRA_PROFILE_KEY)
         if (profileKey.isNullOrBlank()) {
@@ -146,6 +157,7 @@ class WebProfileActivity : FragmentActivity() {
             }
 
             applyTaskDescription(verifiedProfile.displayName, verifiedProfile.accentColorHex.toInt())
+            activeProfileKey = verifiedProfile.profileKey
 
             val container = (application as MultiCloneApplication).container
 
@@ -197,6 +209,7 @@ class WebProfileActivity : FragmentActivity() {
                     } else {
                         WebProfileWindowContent(
                             profile = verifiedProfile,
+                            navigationStateStore = navigationStateStore,
                             isMultiProfileSupported = profileManager.isMultiProfileSupported(),
                             onPinShortcut = {
                                 val requested = shortcutManager.requestPinShortcut(verifiedProfile)
@@ -215,6 +228,31 @@ class WebProfileActivity : FragmentActivity() {
         }
     }
 
+    override fun onPause() {
+        persistActiveNavigationState()
+        super.onPause()
+    }
+
+    override fun onStop() {
+        persistActiveNavigationState()
+        super.onStop()
+    }
+
+    private fun persistActiveNavigationState() {
+        val key = activeProfileKey ?: return
+        if (isAwaitingInitialScrollRestore) return
+        val webView = activeWebView
+        val urlToSave = webView?.url?.takeIf { isAllowedWebUrl(it) } ?: latestVisitedUrl
+        val scrollX = webView?.scrollX ?: latestScrollX
+        val scrollY = webView?.scrollY ?: latestScrollY
+        navigationStateStore.saveState(
+            profileKey = key,
+            url = urlToSave,
+            scrollX = scrollX,
+            scrollY = scrollY
+        )
+    }
+
     private fun applyTaskDescription(label: String, primaryColor: Int) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             setTaskDescription(
@@ -229,31 +267,44 @@ class WebProfileActivity : FragmentActivity() {
         }
     }
 
-    @SuppressLint("SetJavaScriptEnabled")
+    @SuppressLint("SetJavaScriptEnabled", "ClickableViewAccessibility")
     @Composable
     private fun WebProfileWindowContent(
         profile: WebProfile,
+        navigationStateStore: WebNavigationStateStore,
         isMultiProfileSupported: Boolean,
         onPinShortcut: () -> Unit,
         onClose: () -> Unit
     ) {
+        val restoredState = remember(profile.profileKey) {
+            navigationStateStore.loadState(profile.profileKey)
+        }
+        val initialUrl = remember(profile.profileKey, profile.url, restoredState) {
+            restoredState?.lastUrl?.takeIf { isAllowedWebUrl(it) } ?: profile.url
+        }
+
         var webViewRef by remember { mutableStateOf<WebView?>(null) }
-        var currentUrl by remember { mutableStateOf(profile.url) }
+        var currentUrl by remember { mutableStateOf(initialUrl) }
         var loadProgress by remember { mutableFloatStateOf(0f) }
         var isLoading by remember { mutableStateOf(true) }
         var canGoBack by remember { mutableStateOf(false) }
         var canGoForward by remember { mutableStateOf(false) }
         var desktopMode by remember { mutableStateOf(profile.useDesktopMode) }
         var isEditingAddress by remember { mutableStateOf(false) }
-        var addressField by remember { mutableStateOf(TextFieldValue(profile.url)) }
+        var addressField by remember { mutableStateOf(TextFieldValue(initialUrl)) }
         val addressFocusRequester = remember { FocusRequester() }
         val keyboardController = LocalSoftwareKeyboardController.current
 
         val submitAddress: () -> Unit = {
             val resolved = WebUrlResolver.resolveInput(addressField.text)
             if (resolved != null) {
+                isAwaitingInitialScrollRestore = false
                 currentUrl = resolved
+                latestVisitedUrl = resolved
+                latestScrollX = 0
+                latestScrollY = 0
                 webViewRef?.loadUrl(resolved)
+                navigationStateStore.saveState(profile.profileKey, resolved, 0, 0)
             }
             isEditingAddress = false
             keyboardController?.hide()
@@ -541,6 +592,49 @@ class WebProfileActivity : FragmentActivity() {
             AndroidView(
                 modifier = Modifier.fillMaxSize(),
                 factory = { ctx ->
+                    var pendingRestoreScroll: Pair<Int, Int>? = restoredState
+                        ?.takeIf { it.scrollX > 0 || it.scrollY > 0 }
+                        ?.let { it.scrollX to it.scrollY }
+                    var userTouchedScroll = false
+                    var initialLoadFinished = false
+                    isAwaitingInitialScrollRestore = pendingRestoreScroll != null
+                    latestVisitedUrl = initialUrl
+                    latestScrollX = restoredState?.scrollX ?: 0
+                    latestScrollY = restoredState?.scrollY ?: 0
+
+                    fun applyPendingScrollRestore(view: WebView, finalPass: Boolean) {
+                        val target = pendingRestoreScroll ?: return
+                        if (userTouchedScroll) {
+                            pendingRestoreScroll = null
+                            isAwaitingInitialScrollRestore = false
+                            return
+                        }
+                        val (targetX, targetY) = target
+                        view.post {
+                            if (!userTouchedScroll && view.isAttachedToWindow) {
+                                view.scrollTo(targetX, targetY)
+                            }
+                        }
+                        if (finalPass) {
+                            val retryDelaysMs = longArrayOf(150L, 450L, 900L)
+                            retryDelaysMs.forEachIndexed { index, delayMs ->
+                                view.postDelayed({
+                                    if (!userTouchedScroll && view.isAttachedToWindow) {
+                                        if (view.scrollX < targetX || view.scrollY < targetY) {
+                                            view.scrollTo(targetX, targetY)
+                                        }
+                                    }
+                                    if (index == retryDelaysMs.lastIndex) {
+                                        pendingRestoreScroll = null
+                                        isAwaitingInitialScrollRestore = false
+                                        latestScrollX = view.scrollX
+                                        latestScrollY = view.scrollY
+                                    }
+                                }, delayMs)
+                            }
+                        }
+                    }
+
                     WebView(ctx).apply {
                         layoutParams = ViewGroup.LayoutParams(
                             ViewGroup.LayoutParams.MATCH_PARENT,
@@ -568,6 +662,35 @@ class WebProfileActivity : FragmentActivity() {
                         }
                         applyUserAgent(this, desktopMode)
 
+                        setOnTouchListener { _, _ ->
+                            if (!userTouchedScroll) {
+                                userTouchedScroll = true
+                                pendingRestoreScroll = null
+                                isAwaitingInitialScrollRestore = false
+                            }
+                            false
+                        }
+
+                        setOnScrollChangeListener { v, scrollX, scrollY, _, _ ->
+                            if (isAwaitingInitialScrollRestore) return@setOnScrollChangeListener
+                            latestScrollX = scrollX
+                            latestScrollY = scrollY
+                            pendingScrollSaveRunnable?.let { v.removeCallbacks(it) }
+                            val saveTask = Runnable {
+                                if (!v.isAttachedToWindow) return@Runnable
+                                val current = (v as? WebView)?.url?.takeIf { isAllowedWebUrl(it) }
+                                    ?: latestVisitedUrl
+                                navigationStateStore.saveState(
+                                    profileKey = profile.profileKey,
+                                    url = current,
+                                    scrollX = v.scrollX,
+                                    scrollY = v.scrollY
+                                )
+                            }
+                            pendingScrollSaveRunnable = saveTask
+                            v.postDelayed(saveTask, 400L)
+                        }
+
                         webViewClient = object : WebViewClient() {
                             override fun shouldOverrideUrlLoading(
                                 view: WebView?,
@@ -580,16 +703,68 @@ class WebProfileActivity : FragmentActivity() {
 
                             override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
                                 isLoading = true
-                                if (!url.isNullOrBlank()) currentUrl = url
+                                if (initialLoadFinished) {
+                                    pendingRestoreScroll = null
+                                    isAwaitingInitialScrollRestore = false
+                                }
+                                if (!url.isNullOrBlank() && isAllowedWebUrl(url)) {
+                                    currentUrl = url
+                                    latestVisitedUrl = url
+                                }
+                                canGoBack = view?.canGoBack() == true
+                                canGoForward = view?.canGoForward() == true
+                            }
+
+                            override fun onPageCommitVisible(view: WebView?, url: String?) {
+                                super.onPageCommitVisible(view, url)
+                                if (view != null && pendingRestoreScroll != null) {
+                                    applyPendingScrollRestore(view, finalPass = false)
+                                }
+                            }
+
+                            override fun doUpdateVisitedHistory(
+                                view: WebView?,
+                                url: String?,
+                                isReload: Boolean
+                            ) {
+                                super.doUpdateVisitedHistory(view, url, isReload)
+                                if (!url.isNullOrBlank() && isAllowedWebUrl(url)) {
+                                    currentUrl = url
+                                    latestVisitedUrl = url
+                                    if (!isAwaitingInitialScrollRestore) {
+                                        navigationStateStore.saveState(
+                                            profileKey = profile.profileKey,
+                                            url = url,
+                                            scrollX = view?.scrollX ?: latestScrollX,
+                                            scrollY = view?.scrollY ?: latestScrollY
+                                        )
+                                    }
+                                }
                                 canGoBack = view?.canGoBack() == true
                                 canGoForward = view?.canGoForward() == true
                             }
 
                             override fun onPageFinished(view: WebView?, url: String?) {
                                 isLoading = false
-                                if (!url.isNullOrBlank()) currentUrl = url
+                                initialLoadFinished = true
+                                if (!url.isNullOrBlank() && isAllowedWebUrl(url)) {
+                                    currentUrl = url
+                                    latestVisitedUrl = url
+                                }
                                 canGoBack = view?.canGoBack() == true
                                 canGoForward = view?.canGoForward() == true
+
+                                if (view != null && pendingRestoreScroll != null) {
+                                    applyPendingScrollRestore(view, finalPass = true)
+                                } else {
+                                    val savedUrl = url?.takeIf { isAllowedWebUrl(it) } ?: latestVisitedUrl
+                                    navigationStateStore.saveState(
+                                        profileKey = profile.profileKey,
+                                        url = savedUrl,
+                                        scrollX = view?.scrollX ?: latestScrollX,
+                                        scrollY = view?.scrollY ?: latestScrollY
+                                    )
+                                }
                             }
                         }
 
@@ -622,10 +797,17 @@ class WebProfileActivity : FragmentActivity() {
                         }
 
                         webViewRef = this
-                        loadUrl(profile.url)
+                        activeWebView = this
+                        loadUrl(initialUrl)
                     }
                 },
                 onRelease = { view ->
+                    pendingScrollSaveRunnable?.let { view.removeCallbacks(it) }
+                    pendingScrollSaveRunnable = null
+                    persistActiveNavigationState()
+                    if (activeWebView === view) {
+                        activeWebView = null
+                    }
                     view.stopLoading()
                     view.destroy()
                 }

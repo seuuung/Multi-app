@@ -7,6 +7,7 @@ import androidx.lifecycle.viewModelScope
 import com.multiclone.app.AppContainer
 import com.multiclone.app.BuildConfig
 import com.multiclone.app.data.local.ClonedAppEntity
+import com.multiclone.app.data.repository.WebProfileRepository
 import com.multiclone.app.domain.model.CloneConfig
 import com.multiclone.app.domain.model.CloneProgress
 import com.multiclone.app.domain.model.CloneStage
@@ -676,6 +677,8 @@ class MultiCloneViewModel(
         }
         viewModelScope.launch {
             runCatching {
+                val previousNormalizedUrl = WebProfileRepository.normalizeUrl(profile.url)
+                val updatedNormalizedUrl = WebProfileRepository.normalizeUrl(newUrl)
                 container.webProfileRepository.updateProfile(
                     profile.copy(
                         displayName = newDisplayName.trim(),
@@ -683,6 +686,9 @@ class MultiCloneViewModel(
                         useDesktopMode = newUseDesktopMode
                     )
                 )
+                if (previousNormalizedUrl != updatedNormalizedUrl) {
+                    container.webNavigationStateStore.clearState(profile.profileKey)
+                }
             }.onSuccess {
                 _toastMessages.tryEmit("'${newDisplayName.trim()}' 프로필이 수정되었습니다.")
             }.onFailure { err ->
@@ -723,6 +729,7 @@ class MultiCloneViewModel(
     fun deleteWebProfile(profile: WebProfile) {
         viewModelScope.launch {
             container.webProfileManager.deleteProfileData(profile.profileKey)
+            container.webNavigationStateStore.clearState(profile.profileKey)
             container.webProfileRepository.deleteProfile(profile.id)
             refreshSettings()
             _toastMessages.tryEmit("'${profile.displayName}' 프로필 및 세션 데이터가 삭제되었습니다.")
