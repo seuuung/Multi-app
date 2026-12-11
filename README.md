@@ -20,6 +20,8 @@ Android 14~15 이상 기기에서 개인 사용 및 학습·테스트 목적으�
 | `FT-10` | 로컬 서명 키 관리 및 작업 캐시 정리 | SHA-256 지문 조회, 키 재생성, 임시 복제 캐시 정리 | [08-3_통합대시보드_및_환경설정.md](docs/08_기능명세서/08-3_통합대시보드_및_환경설정.md) |
 | `FT-11` | GitHub Releases 자동 업데이트 (비공개 저장소 지원) | 시작 시/수동 최신 릴리스 확인, Keystore 암호화 PAT, 2단계 APK 다운로드·설치 | [08-3_통합대시보드_및_환경설정.md](docs/08_기능명세서/08-3_통합대시보드_및_환경설정.md) |
 | `FT-12` | GitHub Actions 태그 기반 자동 릴리스 파이프라인 | `v*.*.*` 태그 푸시 시 단위 테스트·서명 APK 빌드·GitHub Release 자동 발행 | [06_GitHub_자동업데이트_및_릴리스_명세.md](docs/06_GitHub_자동업데이트_및_릴리스_명세.md) |
+| `FT-13` | 복제 앱 이름 변경 및 원본 최신 버전 동기화 | 데이터 유지 라벨 덮어쓰기, 원본 최신 버전 자동 감지·동기화 | [08-1_APK_복제_및_호환성진단.md](docs/08_기능명세서/08-1_APK_복제_및_호환성진단.md) |
+| `FT-14` | Android 직장 공간(Work Profile / Island 방식) | 직장 공간 생성·삭제, 기존 외부 직장 공간 앱 실행, Play Store/원본 APK 복제 | [08-1_APK_복제_및_호환성진단.md](docs/08_기능명세서/08-1_APK_복제_및_호환성진단.md) |
 
 ---
 
@@ -54,6 +56,7 @@ Multi-app/
 │       │   ├── engine/apk/          # 호환성 분석, 추출, 정렬, 서명, 설치
 │       │   ├── engine/web/          # WebView MULTI_PROFILE, 홈 바로가기
 │       │   ├── engine/update/       # GitHub 릴리스 조회, 2단계 다운로드, Keystore PAT 저장
+│       │   ├── engine/workprofile/  # Android 공식 직장 프로필(Work Profile) 관리·실행
 │       │   └── ui/                  # Compose 화면, ViewModel, WebProfileActivity
 │       └── test/java/com/multiclone/app/engine/
 ├── .github/workflows/release.yml    # 태그 기반 서명 Release APK 자동 빌드·발행

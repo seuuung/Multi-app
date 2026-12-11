@@ -66,6 +66,7 @@ Multi-app/
     │       ├── engine/apk/                      # 호환성 분석, 추출, 정렬 재패키징, v2/v3 서명, 설치
     │       ├── engine/web/                      # WebKit MULTI_PROFILE, 홈 화면 바로가기
     │       ├── engine/update/                   # GitHub 릴리스 확인·비공개 2단계 다운로드·Keystore PAT
+    │       ├── engine/workprofile/              # Android 공식 직장 프로필(Work Profile) 관리·실행
     │       └── ui/                              # Compose Theme, ViewModel, 4개 탭 및 WebProfileActivity
     └── test/java/com/multiclone/app/engine/     # AXML 패처 및 APK 재패키징·서명 JUnit 테스트
 ```
