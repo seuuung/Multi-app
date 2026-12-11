@@ -18,6 +18,8 @@ Android 14~15 이상 기기에서 개인 사용 및 학습·테스트 목적으�
 | `FT-08` | 통합 대시보드 관리 | 복제된 APK 앱·웹 프로필 통합 조회, 실행, 제거, 기록 정리 | [08-3_통합대시보드_및_환경설정.md](docs/08_기능명세서/08-3_통합대시보드_및_환경설정.md) |
 | `FT-09` | 설치 권한 및 WebView 엔진 점검 | 알 수 없는 앱 설치 권한 이동, `MULTI_PROFILE` 지원 여부 확인 | [08-3_통합대시보드_및_환경설정.md](docs/08_기능명세서/08-3_통합대시보드_및_환경설정.md) |
 | `FT-10` | 로컬 서명 키 관리 및 작업 캐시 정리 | SHA-256 지문 조회, 키 재생성, 임시 복제 캐시 정리 | [08-3_통합대시보드_및_환경설정.md](docs/08_기능명세서/08-3_통합대시보드_및_환경설정.md) |
+| `FT-11` | GitHub Releases 자동 업데이트 (비공개 저장소 지원) | 시작 시/수동 최신 릴리스 확인, Keystore 암호화 PAT, 2단계 APK 다운로드·설치 | [08-3_통합대시보드_및_환경설정.md](docs/08_기능명세서/08-3_통합대시보드_및_환경설정.md) |
+| `FT-12` | GitHub Actions 태그 기반 자동 릴리스 파이프라인 | `v*.*.*` 태그 푸시 시 단위 테스트·서명 APK 빌드·GitHub Release 자동 발행 | [06_GitHub_자동업데이트_및_릴리스_명세.md](docs/06_GitHub_자동업데이트_및_릴리스_명세.md) |
 
 ---
 
@@ -51,8 +53,10 @@ Multi-app/
 │       │   ├── engine/axml/         # Binary AndroidManifest.xml 파서·패처
 │       │   ├── engine/apk/          # 호환성 분석, 추출, 정렬, 서명, 설치
 │       │   ├── engine/web/          # WebView MULTI_PROFILE, 홈 바로가기
+│       │   ├── engine/update/       # GitHub 릴리스 조회, 2단계 다운로드, Keystore PAT 저장
 │       │   └── ui/                  # Compose 화면, ViewModel, WebProfileActivity
 │       └── test/java/com/multiclone/app/engine/
+├── .github/workflows/release.yml    # 태그 기반 서명 Release APK 자동 빌드·발행
 └── docs/                            # Obsidian 볼트 호환 한국어 문서 체계
 ```
 
@@ -79,6 +83,7 @@ Multi-app/
 - 제품 요구사항: [docs/01_제품요구사항정의서.md](docs/01_제품요구사항정의서.md)
 - 아키텍처 설계: [docs/02_아키텍처_설계서.md](docs/02_아키텍처_설계서.md)
 - 핵심 기술 명세: [docs/03_APK_리패키징_및_웹컨테이너_기술명세.md](docs/03_APK_리패키징_및_웹컨테이너_기술명세.md)
+- 자동 업데이트·릴리스 명세: [docs/06_GitHub_자동업데이트_및_릴리스_명세.md](docs/06_GitHub_자동업데이트_및_릴리스_명세.md)
 - UI/UX 설계서 허브: [docs/04_UI_UX_설계서/04-0_UI_UX_설계서_개요.md](docs/04_UI_UX_설계서/04-0_UI_UX_설계서_개요.md)
 - 기능명세서 허브 (RTM): [docs/08_기능명세서/08-0_기능명세서_개요.md](docs/08_기능명세서/08-0_기능명세서_개요.md)
 - 일자별 변경 이력: [docs/05_변경이력/2026-12-11.md](docs/05_변경이력/2026-12-11.md)

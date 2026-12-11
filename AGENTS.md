@@ -44,12 +44,14 @@
 Multi-app/
 ├── AGENTS.md
 ├── README.md
+├── .github/workflows/release.yml                # 태그 푸시 기반 서명 APK 릴리스 자동화
 ├── docs/                                        # Obsidian Vault 루트
 │   ├── 01_제품요구사항정의서.md
 │   ├── 02_아키텍처_설계서.md
 │   ├── 03_APK_리패키징_및_웹컨테이너_기술명세.md
 │   ├── 04_UI_UX_설계서/
 │   ├── 05_변경이력/
+│   ├── 06_GitHub_자동업데이트_및_릴리스_명세.md
 │   └── 08_기능명세서/
 └── app/src/
     ├── main/
@@ -63,6 +65,7 @@ Multi-app/
     │       ├── engine/axml/                     # Binary AXML 파서·StringPool·ManifestPatcher
     │       ├── engine/apk/                      # 호환성 분석, 추출, 정렬 재패키징, v2/v3 서명, 설치
     │       ├── engine/web/                      # WebKit MULTI_PROFILE, 홈 화면 바로가기
+    │       ├── engine/update/                   # GitHub 릴리스 확인·비공개 2단계 다운로드·Keystore PAT
     │       └── ui/                              # Compose Theme, ViewModel, 4개 탭 및 WebProfileActivity
     └── test/java/com/multiclone/app/engine/     # AXML 패처 및 APK 재패키징·서명 JUnit 테스트
 ```
@@ -77,6 +80,7 @@ Multi-app/
 4. **ZIP 정렬 및 서명 규격**: `resources.arsc`는 4바이트, `.so` 라이브러리는 Android 15 16KB 페이지를 고려해 16384바이트 무압축(`STORED`) 정렬을 유지하고, 기존 `META-INF/` 서명 파일을 제거한 뒤 `apksig` v1/v2/v3 서명을 수행한다.
 5. **WebView Profile 연결 순서**: `WebProfileActivity`에서 `WebViewCompat.setProfile(webView, profileKey)`는 반드시 최초 `loadUrl()` 호출 이전에 실행해야 하며, 쿠키 설정은 프로필 전용 `Profile.cookieManager`에 적용한다.
 6. **권한 및 임시 캐시 관리**: `REQUEST_INSTALL_PACKAGES` 미허용 시 설치 세션을 생성하지 않고 시스템 설정으로 유도하며, 복제 파이프라인 종료 시 `cacheDir/clone_work/<uuid>` 임시 디렉터리를 반드시 정리한다.
+7. **비공개 GitHub 릴리스 보안 및 리다이렉트 규격**: 비공개 저장소 PAT는 `UpdateConfigStore`에서 `AndroidKeyStore`(AES-256-GCM)로 암호화 저장하고 코드/APK에 하드코딩하지 않는다. APK 다운로드 시 1단계 GitHub Asset API(`Accept: application/octet-stream` + `Bearer` 토큰)로 `302 Location`을 얻은 뒤, 2단계 임시 URL 요청에는 `Authorization` 헤더를 반드시 제외한다.
 
 ---
 
