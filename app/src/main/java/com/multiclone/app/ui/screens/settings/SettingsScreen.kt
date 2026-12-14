@@ -116,7 +116,6 @@ fun SettingsScreen(
     LazyColumn(
         modifier = modifier
             .fillMaxSize()
-            .background(AppTheme.colors.background)
             .statusBarsPadding(),
         contentPadding = PaddingValues(bottom = 28.dp),
         verticalArrangement = Arrangement.spacedBy(18.dp)
@@ -526,7 +525,7 @@ fun SettingsScreen(
         ModalBottomSheet(
             onDismissRequest = { showGitHubConfigSheet = false },
             sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-            containerColor = AppTheme.colors.surface,
+            containerColor = AppTheme.colors.glassSheet,
             shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
             dragHandle = { AppleSheetHandle() }
         ) {
@@ -612,7 +611,7 @@ fun SettingsScreen(
         ModalBottomSheet(
             onDismissRequest = { showNetworkPrivacyConfigSheet = false },
             sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-            containerColor = AppTheme.colors.surface,
+            containerColor = AppTheme.colors.glassSheet,
             shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
             dragHandle = { AppleSheetHandle() }
         ) {
@@ -798,7 +797,7 @@ fun SettingsScreen(
         ModalBottomSheet(
             onDismissRequest = { showNetworkDebugLogSheet = false },
             sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-            containerColor = AppTheme.colors.surface,
+            containerColor = AppTheme.colors.glassSheet,
             shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
             dragHandle = { AppleSheetHandle() }
         ) {
@@ -879,7 +878,7 @@ fun SettingsScreen(
         ModalBottomSheet(
             onDismissRequest = { showAdBlockAllowlistSheet = false },
             sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-            containerColor = AppTheme.colors.surface,
+            containerColor = AppTheme.colors.glassSheet,
             shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
             dragHandle = { AppleSheetHandle() }
         ) {
@@ -954,7 +953,7 @@ fun SettingsScreen(
         ModalBottomSheet(
             onDismissRequest = { showSigningKeySheet = false },
             sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-            containerColor = AppTheme.colors.surface,
+            containerColor = AppTheme.colors.glassSheet,
             shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
             dragHandle = { AppleSheetHandle() }
         ) {

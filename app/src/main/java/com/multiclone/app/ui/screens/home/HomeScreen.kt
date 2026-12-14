@@ -115,7 +115,6 @@ fun HomeScreen(
     LazyColumn(
         modifier = modifier
             .fillMaxSize()
-            .background(AppTheme.colors.background)
             .statusBarsPadding(),
         contentPadding = PaddingValues(bottom = 28.dp),
         verticalArrangement = Arrangement.spacedBy(18.dp)
@@ -280,7 +279,7 @@ fun HomeScreen(
         ModalBottomSheet(
             onDismissRequest = { actionWebProfile = null },
             sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-            containerColor = AppTheme.colors.surface,
+            containerColor = AppTheme.colors.glassSheet,
             shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
             dragHandle = { AppleSheetHandle() }
         ) {
@@ -372,7 +371,7 @@ fun HomeScreen(
         ModalBottomSheet(
             onDismissRequest = { actionClonedApp = null },
             sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-            containerColor = AppTheme.colors.surface,
+            containerColor = AppTheme.colors.glassSheet,
             shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
             dragHandle = { AppleSheetHandle() }
         ) {
@@ -476,7 +475,7 @@ fun HomeScreen(
         ModalBottomSheet(
             onDismissRequest = { editingWebProfile = null },
             sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-            containerColor = AppTheme.colors.surface,
+            containerColor = AppTheme.colors.glassSheet,
             shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
             dragHandle = { AppleSheetHandle() }
         ) {
@@ -557,7 +556,7 @@ fun HomeScreen(
         ModalBottomSheet(
             onDismissRequest = { if (!isRunning) onDismissRenameDraft() },
             sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-            containerColor = AppTheme.colors.surface,
+            containerColor = AppTheme.colors.glassSheet,
             shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
             dragHandle = { AppleSheetHandle() }
         ) {
@@ -692,7 +691,7 @@ fun HomeScreen(
         ModalBottomSheet(
             onDismissRequest = { if (!isRunning) onDismissSyncDraft() },
             sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-            containerColor = AppTheme.colors.surface,
+            containerColor = AppTheme.colors.glassSheet,
             shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
             dragHandle = { AppleSheetHandle() }
         ) {

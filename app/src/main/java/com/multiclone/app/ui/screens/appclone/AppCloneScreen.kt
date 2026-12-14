@@ -114,7 +114,6 @@ fun AppCloneScreen(
     Column(
         modifier = modifier
             .fillMaxSize()
-            .background(AppTheme.colors.background)
             .statusBarsPadding()
     ) {
         AppleLargeHeader(
@@ -253,7 +252,7 @@ fun AppCloneScreen(
                             else -> RoundedCornerShape(0.dp)
                         }
                         Surface(
-                            color = AppTheme.colors.surface,
+                            color = AppTheme.colors.glassSurface,
                             shape = shape
                         ) {
                             Column {
@@ -352,7 +351,7 @@ private fun CloneConfigBottomSheet(
     ModalBottomSheet(
         onDismissRequest = { if (!isRunning) onDismiss() },
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-        containerColor = AppTheme.colors.surface,
+        containerColor = AppTheme.colors.glassSheet,
         shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
         dragHandle = { AppleSheetHandle() }
     ) {

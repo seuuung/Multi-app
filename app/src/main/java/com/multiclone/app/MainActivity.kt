@@ -13,6 +13,7 @@ import androidx.compose.animation.Crossfade
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
@@ -51,6 +52,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
@@ -65,9 +68,10 @@ import com.multiclone.app.engine.security.PrivacyConfigStore
 import com.multiclone.app.engine.workprofile.WorkProfileAdminReceiver
 import com.multiclone.app.ui.components.AppleSheetHandle
 import com.multiclone.app.ui.components.BiometricLockGateScreen
-import com.multiclone.app.ui.components.TossHairlineDivider
+import com.multiclone.app.ui.components.FrostedGlassCanvas
 import com.multiclone.app.ui.components.TossPrimaryButton
 import com.multiclone.app.ui.components.TossSecondaryButton
+import com.multiclone.app.ui.components.frostedGlass
 import com.multiclone.app.ui.screens.appclone.AppCloneScreen
 import com.multiclone.app.ui.screens.home.HomeScreen
 import com.multiclone.app.ui.screens.settings.SettingsScreen
@@ -385,15 +389,16 @@ private fun MultiCloneRoot(
         viewModel.installConfirmIntents.collect { onStartConfirmInstall(it) }
     }
 
-    Scaffold(
-        containerColor = AppTheme.colors.background,
-        bottomBar = {
-            AppleTossBottomBar(
-                selectedTab = selectedTab,
-                onSelectTab = { selectedTab = it }
-            )
-        }
-    ) { innerPadding ->
+    FrostedGlassCanvas {
+        Scaffold(
+            containerColor = Color.Transparent,
+            bottomBar = {
+                AppleTossBottomBar(
+                    selectedTab = selectedTab,
+                    onSelectTab = { selectedTab = it }
+                )
+            }
+        ) { innerPadding ->
         Crossfade(
             targetState = selectedTab,
             animationSpec = tween(170),
@@ -503,6 +508,7 @@ private fun MultiCloneRoot(
                 )
             }
         }
+        }
     }
 
     if (updateState.showUpdateDialog && updateState.latestRelease != null) {
@@ -517,37 +523,66 @@ private fun MultiCloneRoot(
 }
 
 /**
- * Apple iOS & Toss 스타일의 슬림하고 정제된 하단 탭바 (상단 헤어라인 + 간결한 아이콘·텍스트)
+ * 미니멀 프로스트 클리어 스타일의 플로팅 글래스 하단 캡슐 탭바
  */
 @Composable
 private fun AppleTossBottomBar(
     selectedTab: MainTab,
     onSelectTab: (MainTab) -> Unit
 ) {
-    Column(
+    val barShape = RoundedCornerShape(28.dp)
+    val activePillBg = if (AppTheme.colors.isDark) {
+        Color(0x24FFFFFF)
+    } else {
+        Color(0x99FFFFFF)
+    }
+    Box(
         modifier = Modifier
             .fillMaxWidth()
-            .background(AppTheme.colors.tabBarBackground)
             .navigationBarsPadding()
+            .padding(horizontal = 18.dp, vertical = 10.dp)
     ) {
-        TossHairlineDivider()
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(60.dp)
-                .padding(horizontal = 8.dp),
+                .height(64.dp)
+                .shadow(
+                    elevation = 14.dp,
+                    shape = barShape,
+                    ambientColor = AppTheme.colors.glassShadow,
+                    spotColor = AppTheme.colors.glassShadow
+                )
+                .frostedGlass(
+                    shape = barShape,
+                    containerColor = AppTheme.colors.glassSurfaceElevated
+                )
+                .padding(horizontal = 6.dp, vertical = 5.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             MainTab.entries.forEach { tab ->
                 val selected = tab == selectedTab
                 val contentColor by animateColorAsState(
-                    targetValue = if (selected) AppTheme.colors.accent else AppTheme.colors.textTertiary,
-                    animationSpec = tween(160),
+                    targetValue = if (selected) AppTheme.colors.accent else AppTheme.colors.textSecondary,
+                    animationSpec = tween(180),
                     label = "tabColor"
                 )
+                val pillColor by animateColorAsState(
+                    targetValue = if (selected) activePillBg else Color.Transparent,
+                    animationSpec = tween(180),
+                    label = "tabPillColor"
+                )
+                val pillBorder by animateColorAsState(
+                    targetValue = if (selected) AppTheme.colors.glassBorderHighlight else Color.Transparent,
+                    animationSpec = tween(180),
+                    label = "tabPillBorder"
+                )
+                val pillShape = RoundedCornerShape(22.dp)
                 Column(
                     modifier = Modifier
                         .weight(1f)
+                        .clip(pillShape)
+                        .background(pillColor)
+                        .border(0.75.dp, pillBorder, pillShape)
                         .clickable(
                             interactionSource = remember { MutableInteractionSource() },
                             indication = null
@@ -560,9 +595,9 @@ private fun AppleTossBottomBar(
                         imageVector = tab.icon,
                         contentDescription = tab.label,
                         tint = contentColor,
-                        modifier = Modifier.size(24.dp)
+                        modifier = Modifier.size(23.dp)
                     )
-                    Spacer(modifier = Modifier.height(3.dp))
+                    Spacer(modifier = Modifier.height(2.dp))
                     Text(
                         text = tab.label,
                         fontSize = 11.sp,
@@ -594,7 +629,7 @@ private fun AppUpdateBottomSheet(
     ModalBottomSheet(
         onDismissRequest = { if (!isDownloading) onDismiss() },
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-        containerColor = AppTheme.colors.surface,
+        containerColor = AppTheme.colors.glassSheet,
         shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
         dragHandle = { AppleSheetHandle() }
     ) {

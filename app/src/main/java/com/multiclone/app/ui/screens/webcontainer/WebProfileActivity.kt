@@ -559,15 +559,15 @@ class WebProfileActivity : FragmentActivity() {
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .background(AppTheme.colors.surface)
+                .background(AppTheme.colors.glassSheet)
                 .navigationBarsPadding()
                 .imePadding()
         ) {
-            // Safari 스타일 미니멀 상단 바
+            // Safari 스타일 미니멀 프로스트 상단 바
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .background(AppTheme.colors.surface)
+                    .background(AppTheme.colors.glassSheet)
                     .statusBarsPadding()
             ) {
                 if (isEditingAddress) {
@@ -1378,7 +1378,7 @@ class WebProfileActivity : FragmentActivity() {
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(48.dp)
-                        .background(AppTheme.colors.surface)
+                        .background(AppTheme.colors.glassSheet)
                         .padding(horizontal = 8.dp),
                     horizontalArrangement = Arrangement.SpaceEvenly,
                     verticalAlignment = Alignment.CenterVertically
@@ -1543,7 +1543,7 @@ class WebProfileActivity : FragmentActivity() {
             ModalBottomSheet(
                 onDismissRequest = { showMoreToolsSheet = false },
                 sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-                containerColor = AppTheme.colors.surface,
+                containerColor = AppTheme.colors.glassSheet,
                 shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
                 dragHandle = { AppleSheetHandle() }
             ) {
@@ -1649,7 +1649,7 @@ class WebProfileActivity : FragmentActivity() {
             ModalBottomSheet(
                 onDismissRequest = { showAdBlockSheet = false },
                 sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-                containerColor = AppTheme.colors.surface,
+                containerColor = AppTheme.colors.glassSheet,
                 shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
                 dragHandle = { AppleSheetHandle() }
             ) {

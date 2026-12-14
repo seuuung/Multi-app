@@ -33,55 +33,59 @@ fun BiometricLockGateScreen(
     errorMessage: String? = null,
     onRequestAuthenticate: () -> Unit
 ) {
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(AppTheme.colors.background)
-            .padding(horizontal = 28.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.Center
-    ) {
-        Box(
+    FrostedGlassCanvas {
+        Column(
             modifier = Modifier
-                .size(72.dp)
-                .clip(RoundedCornerShape(22.dp))
-                .background(AppTheme.colors.accentTint),
-            contentAlignment = Alignment.Center
+                .fillMaxSize()
+                .padding(horizontal = 28.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.Center
         ) {
-            Icon(
-                imageVector = Icons.Rounded.Fingerprint,
-                contentDescription = null,
-                tint = AppTheme.colors.accent,
-                modifier = Modifier.size(38.dp)
-            )
-        }
-        Spacer(modifier = Modifier.height(20.dp))
-        Text(
-            text = title,
-            style = MaterialTheme.typography.headlineMedium,
-            color = AppTheme.colors.textPrimary,
-            textAlign = TextAlign.Center
-        )
-        Spacer(modifier = Modifier.height(8.dp))
-        Text(
-            text = subtitle,
-            style = MaterialTheme.typography.bodyLarge,
-            color = AppTheme.colors.textSecondary,
-            textAlign = TextAlign.Center
-        )
-        if (!errorMessage.isNullOrBlank()) {
-            Spacer(modifier = Modifier.height(12.dp))
+            val iconShape = RoundedCornerShape(24.dp)
+            Box(
+                modifier = Modifier
+                    .size(76.dp)
+                    .frostedGlass(
+                        shape = iconShape,
+                        containerColor = AppTheme.colors.glassSurfaceElevated
+                    ),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Fingerprint,
+                    contentDescription = null,
+                    tint = AppTheme.colors.accent,
+                    modifier = Modifier.size(38.dp)
+                )
+            }
+            Spacer(modifier = Modifier.height(22.dp))
             Text(
-                text = errorMessage,
-                style = MaterialTheme.typography.bodyMedium,
-                color = AppTheme.colors.danger,
+                text = title,
+                style = MaterialTheme.typography.headlineMedium,
+                color = AppTheme.colors.textPrimary,
                 textAlign = TextAlign.Center
             )
+            Spacer(modifier = Modifier.height(8.dp))
+            Text(
+                text = subtitle,
+                style = MaterialTheme.typography.bodyLarge,
+                color = AppTheme.colors.textSecondary,
+                textAlign = TextAlign.Center
+            )
+            if (!errorMessage.isNullOrBlank()) {
+                Spacer(modifier = Modifier.height(12.dp))
+                Text(
+                    text = errorMessage,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = AppTheme.colors.danger,
+                    textAlign = TextAlign.Center
+                )
+            }
+            Spacer(modifier = Modifier.height(28.dp))
+            TossPrimaryButton(
+                text = "지문으로 잠금 해제",
+                onClick = onRequestAuthenticate
+            )
         }
-        Spacer(modifier = Modifier.height(28.dp))
-        TossPrimaryButton(
-            text = "지문으로 잠금 해제",
-            onClick = onRequestAuthenticate
-        )
     }
 }

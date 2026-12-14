@@ -8,17 +8,21 @@ import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
@@ -47,8 +51,11 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.composed
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
@@ -94,7 +101,97 @@ fun Modifier.tossPressClickable(
 }
 
 /**
- * 토스 · 애플 스타일의 순백 라운드 섹션 그룹 카드 (24dp 곡률, 테두리/과한 그림자 없음)
+ * 미니멀 프로스트 클리어 글래스모피즘용 앰비언트 배경 캔버스.
+ * 색채를 절제한 실버·아이스·차콜 광원이 반투명 유리 카드와 플로팅 바 뒤로 은은하게 투과됩니다.
+ */
+@Composable
+fun FrostedGlassCanvas(
+    modifier: Modifier = Modifier,
+    content: @Composable BoxScope.() -> Unit
+) {
+    val colors = AppTheme.colors
+    Box(modifier = modifier.fillMaxSize()) {
+        Canvas(modifier = Modifier.fillMaxSize()) {
+            drawRect(
+                brush = Brush.linearGradient(
+                    colors = listOf(
+                        colors.glassCanvasStart,
+                        colors.glassCanvasMid,
+                        colors.glassCanvasEnd
+                    ),
+                    start = Offset(0f, 0f),
+                    end = Offset(size.width, size.height)
+                )
+            )
+            // 우상단 주 광원
+            drawCircle(
+                brush = Brush.radialGradient(
+                    colors = listOf(colors.glassOrbPrimary, Color.Transparent),
+                    center = Offset(size.width * 0.86f, size.height * 0.12f),
+                    radius = size.maxDimension * 0.48f
+                ),
+                radius = size.maxDimension * 0.48f,
+                center = Offset(size.width * 0.86f, size.height * 0.12f)
+            )
+            // 좌중단 쿨 미스트 오브
+            drawCircle(
+                brush = Brush.radialGradient(
+                    colors = listOf(colors.glassOrbSecondary, Color.Transparent),
+                    center = Offset(size.width * 0.12f, size.height * 0.46f),
+                    radius = size.maxDimension * 0.46f
+                ),
+                radius = size.maxDimension * 0.46f,
+                center = Offset(size.width * 0.12f, size.height * 0.46f)
+            )
+            // 우하단 플로팅 바·버튼 뒤 은은한 광원
+            drawCircle(
+                brush = Brush.radialGradient(
+                    colors = listOf(colors.glassOrbTertiary, Color.Transparent),
+                    center = Offset(size.width * 0.78f, size.height * 0.88f),
+                    radius = size.maxDimension * 0.44f
+                ),
+                radius = size.maxDimension * 0.44f,
+                center = Offset(size.width * 0.78f, size.height * 0.88f)
+            )
+        }
+        content()
+    }
+}
+
+/**
+ * 반투명 프로스트 베이스 + 수직 광택 + 대각선 스페큘러 유리 림 테두리를 적용합니다.
+ */
+@Composable
+fun Modifier.frostedGlass(
+    shape: Shape,
+    containerColor: Color = AppTheme.colors.glassSurface,
+    borderWidth: Dp = 1.dp,
+    borderHighlight: Color = AppTheme.colors.glassBorderHighlight,
+    borderEdge: Color = AppTheme.colors.glassBorderEdge
+): Modifier {
+    val colors = AppTheme.colors
+    return this
+        .clip(shape)
+        .background(containerColor)
+        .background(
+            Brush.verticalGradient(
+                colors = listOf(
+                    colors.glassHighlightTop,
+                    colors.glassHighlightBottom
+                )
+            )
+        )
+        .border(
+            width = borderWidth,
+            brush = Brush.linearGradient(
+                colors = listOf(borderHighlight, borderEdge)
+            ),
+            shape = shape
+        )
+}
+
+/**
+ * 프로스트 클리어 글래스 섹션 카드 (24dp 곡률, 대각선 스페큘러 유리 림)
  */
 @Composable
 fun TossSectionCard(
@@ -102,40 +199,31 @@ fun TossSectionCard(
     contentPadding: Dp = 20.dp,
     content: @Composable ColumnScope.() -> Unit
 ) {
-    Surface(
-        modifier = modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(24.dp),
-        color = AppTheme.colors.surface,
-        shadowElevation = 0.dp
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(contentPadding),
-            content = content
-        )
-    }
+    val shape = RoundedCornerShape(24.dp)
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .frostedGlass(shape = shape, containerColor = AppTheme.colors.glassSurface)
+            .padding(contentPadding),
+        content = content
+    )
 }
 
 /**
- * Apple Inset Grouped 리스트처럼 내부 패딩이 없는 라운드 컨테이너 (Row 항목 + 헤어라인 조합용)
+ * Apple Inset Grouped 스타일의 프로스트 글래스 리스트 컨테이너 (Row 항목 + 헤어라인 조합용)
  */
 @Composable
 fun AppleGroupedSurface(
     modifier: Modifier = Modifier,
     content: @Composable ColumnScope.() -> Unit
 ) {
-    Surface(
-        modifier = modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(24.dp),
-        color = AppTheme.colors.surface,
-        shadowElevation = 0.dp
-    ) {
-        Column(
-            modifier = Modifier.fillMaxWidth(),
-            content = content
-        )
-    }
+    val shape = RoundedCornerShape(24.dp)
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .frostedGlass(shape = shape, containerColor = AppTheme.colors.glassSurface),
+        content = content
+    )
 }
 
 @Composable
@@ -205,11 +293,17 @@ fun TossSecondaryButton(
     textColor: Color = AppTheme.colors.textPrimary,
     height: Dp = 48.dp
 ) {
+    val shape = RoundedCornerShape(14.dp)
     Box(
         modifier = modifier
             .height(height)
-            .clip(RoundedCornerShape(14.dp))
-            .background(if (enabled) tintColor else AppTheme.colors.inputBackground.copy(alpha = 0.5f))
+            .clip(shape)
+            .background(if (enabled) tintColor else AppTheme.colors.inputBackground.copy(alpha = 0.45f))
+            .border(
+                width = 0.8.dp,
+                color = AppTheme.colors.glassBorderEdge,
+                shape = shape
+            )
             .tossPressClickable(enabled = enabled, onClick = onClick)
             .padding(horizontal = 16.dp),
         contentAlignment = Alignment.Center
@@ -234,12 +328,12 @@ fun AppleSearchBar(
     placeholder: String,
     modifier: Modifier = Modifier
 ) {
+    val shape = RoundedCornerShape(16.dp)
     Row(
         modifier = modifier
             .fillMaxWidth()
             .height(46.dp)
-            .clip(RoundedCornerShape(14.dp))
-            .background(AppTheme.colors.surface)
+            .frostedGlass(shape = shape, containerColor = AppTheme.colors.glassSurface)
             .padding(horizontal = 14.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
@@ -295,33 +389,42 @@ fun AppleSegmentedControl(
     onSelected: (Int) -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val trackShape = RoundedCornerShape(14.dp)
     Row(
         modifier = modifier
             .fillMaxWidth()
-            .height(40.dp)
-            .clip(RoundedCornerShape(12.dp))
+            .height(42.dp)
+            .clip(trackShape)
             .background(AppTheme.colors.inputBackground)
+            .border(0.8.dp, AppTheme.colors.glassBorderEdge, trackShape)
             .padding(3.dp),
         horizontalArrangement = Arrangement.spacedBy(3.dp)
     ) {
         options.forEachIndexed { index, label ->
             val selected = index == selectedIndex
             val bg by animateColorAsState(
-                targetValue = if (selected) AppTheme.colors.surfaceElevated else Color.Transparent,
-                animationSpec = tween(160),
+                targetValue = if (selected) AppTheme.colors.glassSurfaceElevated else Color.Transparent,
+                animationSpec = tween(180),
                 label = "segBg"
+            )
+            val borderCol by animateColorAsState(
+                targetValue = if (selected) AppTheme.colors.glassBorderHighlight else Color.Transparent,
+                animationSpec = tween(180),
+                label = "segBorder"
             )
             val textColor by animateColorAsState(
                 targetValue = if (selected) AppTheme.colors.textPrimary else AppTheme.colors.textSecondary,
-                animationSpec = tween(160),
+                animationSpec = tween(180),
                 label = "segText"
             )
+            val pillShape = RoundedCornerShape(11.dp)
             Box(
                 modifier = Modifier
                     .weight(1f)
-                    .height(34.dp)
-                    .clip(RoundedCornerShape(9.dp))
+                    .height(36.dp)
+                    .clip(pillShape)
                     .background(bg)
+                    .border(0.8.dp, borderCol, pillShape)
                     .clickable(
                         interactionSource = remember { MutableInteractionSource() },
                         indication = null
@@ -361,12 +464,14 @@ fun TossTextField(
             color = AppTheme.colors.textSecondary
         )
         Spacer(modifier = Modifier.height(6.dp))
+        val fieldShape = RoundedCornerShape(14.dp)
         Box(
             modifier = Modifier
                 .fillMaxWidth()
                 .height(50.dp)
-                .clip(RoundedCornerShape(14.dp))
+                .clip(fieldShape)
                 .background(AppTheme.colors.inputBackground)
+                .border(0.8.dp, AppTheme.colors.glassBorderEdge, fieldShape)
                 .padding(horizontal = 16.dp),
             contentAlignment = Alignment.CenterStart
         ) {

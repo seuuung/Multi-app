@@ -1,6 +1,7 @@
 package com.multiclone.app.ui.screens.webcontainer
 
-import androidx.compose.foundation.BorderStroke
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -37,7 +38,6 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
@@ -51,6 +51,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
@@ -69,6 +70,7 @@ import com.multiclone.app.ui.components.TossSecondaryButton
 import com.multiclone.app.ui.components.TossSectionCard
 import com.multiclone.app.ui.components.TossTextField
 import com.multiclone.app.ui.components.WebProfileAvatar
+import com.multiclone.app.ui.components.frostedGlass
 import com.multiclone.app.ui.components.tossPressClickable
 import com.multiclone.app.ui.theme.AppTheme
 
@@ -128,15 +130,13 @@ fun WebContainerScreen(
     }
 
     Box(
-        modifier = modifier
-            .fillMaxSize()
-            .background(AppTheme.colors.background)
+        modifier = modifier.fillMaxSize()
     ) {
         LazyColumn(
             modifier = Modifier
                 .fillMaxSize()
                 .statusBarsPadding(),
-            contentPadding = PaddingValues(bottom = 84.dp),
+            contentPadding = PaddingValues(bottom = 88.dp),
             verticalArrangement = Arrangement.spacedBy(18.dp)
         ) {
             item {
@@ -144,12 +144,16 @@ fun WebContainerScreen(
                     title = "웹 컨테이너",
                     subtitle = "계정마다 완전히 분리된 독립 세션으로 실행해요",
                     trailing = {
+                        val chipShape = RoundedCornerShape(14.dp)
                         Row(
                             modifier = Modifier
-                                .clip(RoundedCornerShape(12.dp))
-                                .background(AppTheme.colors.accentTint)
+                                .frostedGlass(
+                                    shape = chipShape,
+                                    containerColor = AppTheme.colors.glassSurfaceElevated,
+                                    borderWidth = 0.85.dp
+                                )
                                 .tossPressClickable { openCreateCustom() }
-                                .padding(horizontal = 12.dp, vertical = 8.dp),
+                                .padding(horizontal = 13.dp, vertical = 8.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Icon(
@@ -403,49 +407,70 @@ fun WebContainerScreen(
         }
     }
 
-        // 화면 우측 하단 고정 숨김 공간 잠금/해제 플로팅 버튼
-        Surface(
-            modifier = Modifier
-                .align(Alignment.BottomEnd)
-                .padding(end = 20.dp, bottom = 18.dp)
-                .size(48.dp)
-                .tossPressClickable(onClick = onToggleHiddenVault),
-            shape = CircleShape,
-            color = if (isHiddenVaultUnlocked) {
+        // 화면 우측 하단 고정 프로스트 글래스 숨김 공간 잠금/해제 플로팅 버튼
+        val lockTint by animateColorAsState(
+            targetValue = if (isHiddenVaultUnlocked) {
+                AppTheme.colors.accent
+            } else {
+                AppTheme.colors.textPrimary.copy(alpha = 0.78f)
+            },
+            animationSpec = tween(180),
+            label = "lockBtnTint"
+        )
+        val lockOverlay by animateColorAsState(
+            targetValue = if (isHiddenVaultUnlocked) {
                 AppTheme.colors.accentTint
             } else {
-                AppTheme.colors.surfaceElevated
+                Color.Transparent
             },
-            shadowElevation = 6.dp,
-            border = BorderStroke(
-                width = if (isHiddenVaultUnlocked) 1.dp else 0.8.dp,
-                color = if (isHiddenVaultUnlocked) {
-                    AppTheme.colors.accent.copy(alpha = 0.28f)
-                } else {
-                    AppTheme.colors.divider
-                }
-            )
-        ) {
-            Box(contentAlignment = Alignment.Center) {
-                Icon(
-                    imageVector = if (isHiddenVaultUnlocked) {
-                        Icons.Rounded.LockOpen
-                    } else {
-                        Icons.Rounded.Lock
-                    },
-                    contentDescription = if (isHiddenVaultUnlocked) {
-                        "숨김 공간 잠그기"
-                    } else {
-                        "숨김 공간 열기"
-                    },
-                    tint = if (isHiddenVaultUnlocked) {
-                        AppTheme.colors.accent
-                    } else {
-                        AppTheme.colors.textSecondary
-                    },
-                    modifier = Modifier.size(21.dp)
+            animationSpec = tween(180),
+            label = "lockBtnOverlay"
+        )
+        val lockBorderHighlight by animateColorAsState(
+            targetValue = if (isHiddenVaultUnlocked) {
+                AppTheme.colors.accent.copy(alpha = 0.55f)
+            } else {
+                AppTheme.colors.glassBorderHighlight
+            },
+            animationSpec = tween(180),
+            label = "lockBtnBorderHi"
+        )
+        Box(
+            modifier = Modifier
+                .align(Alignment.BottomEnd)
+                .padding(end = 20.dp, bottom = 14.dp)
+                .size(50.dp)
+                .shadow(
+                    elevation = 12.dp,
+                    shape = CircleShape,
+                    ambientColor = AppTheme.colors.glassShadow,
+                    spotColor = AppTheme.colors.glassShadow
                 )
-            }
+                .frostedGlass(
+                    shape = CircleShape,
+                    containerColor = AppTheme.colors.glassSurfaceElevated,
+                    borderWidth = 1.dp,
+                    borderHighlight = lockBorderHighlight,
+                    borderEdge = AppTheme.colors.glassBorderEdge
+                )
+                .background(lockOverlay)
+                .tossPressClickable(onClick = onToggleHiddenVault),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(
+                imageVector = if (isHiddenVaultUnlocked) {
+                    Icons.Rounded.LockOpen
+                } else {
+                    Icons.Rounded.Lock
+                },
+                contentDescription = if (isHiddenVaultUnlocked) {
+                    "숨김 공간 잠그기"
+                } else {
+                    "숨김 공간 열기"
+                },
+                tint = lockTint,
+                modifier = Modifier.size(21.dp)
+            )
         }
     }
 
@@ -454,7 +479,7 @@ fun WebContainerScreen(
         ModalBottomSheet(
             onDismissRequest = { showCreateSheet = false },
             sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-            containerColor = AppTheme.colors.surface,
+            containerColor = AppTheme.colors.glassSheet,
             shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
             dragHandle = { AppleSheetHandle() }
         ) {
@@ -589,7 +614,7 @@ fun WebContainerScreen(
         ModalBottomSheet(
             onDismissRequest = { actionProfile = null },
             sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-            containerColor = AppTheme.colors.surface,
+            containerColor = AppTheme.colors.glassSheet,
             shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
             dragHandle = { AppleSheetHandle() }
         ) {
@@ -680,7 +705,7 @@ fun WebContainerScreen(
         ModalBottomSheet(
             onDismissRequest = { editingProfile = null },
             sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-            containerColor = AppTheme.colors.surface,
+            containerColor = AppTheme.colors.glassSheet,
             shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
             dragHandle = { AppleSheetHandle() }
         ) {

@@ -226,7 +226,7 @@ fun WorkProfileContent(
                 selectedInstallCandidate = null
             },
             sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-            containerColor = AppTheme.colors.surface,
+            containerColor = AppTheme.colors.glassSheet,
             shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
             dragHandle = { AppleSheetHandle() }
         ) {
@@ -255,7 +255,7 @@ fun WorkProfileContent(
                             .height(360.dp)
                     ) {
                         itemsIndexed(filtered, key = { _, app -> app.packageName }) { idx, app ->
-                            Surface(color = AppTheme.colors.surface) {
+                            Surface(color = AppTheme.colors.glassSurface) {
                                 Column {
                                     Row(
                                         modifier = Modifier
@@ -360,7 +360,7 @@ fun WorkProfileContent(
         ModalBottomSheet(
             onDismissRequest = { showRemoveConfirmSheet = false },
             sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-            containerColor = AppTheme.colors.surface,
+            containerColor = AppTheme.colors.glassSheet,
             shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
             dragHandle = { AppleSheetHandle() }
         ) {
