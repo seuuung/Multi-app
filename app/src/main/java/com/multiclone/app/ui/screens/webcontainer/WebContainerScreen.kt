@@ -11,13 +11,16 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.CircleShape
@@ -51,7 +54,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
@@ -71,6 +73,7 @@ import com.multiclone.app.ui.components.TossSectionCard
 import com.multiclone.app.ui.components.TossTextField
 import com.multiclone.app.ui.components.WebProfileAvatar
 import com.multiclone.app.ui.components.frostedGlass
+import com.multiclone.app.ui.components.glassDropShadow
 import com.multiclone.app.ui.components.tossPressClickable
 import com.multiclone.app.ui.theme.AppTheme
 
@@ -129,14 +132,15 @@ fun WebContainerScreen(
         showCreateSheet = true
     }
 
+    val statusTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
+    val navBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+
     Box(
         modifier = modifier.fillMaxSize()
     ) {
         LazyColumn(
-            modifier = Modifier
-                .fillMaxSize()
-                .statusBarsPadding(),
-            contentPadding = PaddingValues(bottom = 88.dp),
+            modifier = Modifier.fillMaxSize(),
+            contentPadding = PaddingValues(top = statusTop + 6.dp, bottom = navBottom + 158.dp),
             verticalArrangement = Arrangement.spacedBy(18.dp)
         ) {
             item {
@@ -438,18 +442,18 @@ fun WebContainerScreen(
         Box(
             modifier = Modifier
                 .align(Alignment.BottomEnd)
-                .padding(end = 20.dp, bottom = 14.dp)
+                .navigationBarsPadding()
+                .padding(end = 22.dp, bottom = 84.dp)
                 .size(50.dp)
-                .shadow(
-                    elevation = 12.dp,
+                .glassDropShadow(
                     shape = CircleShape,
-                    ambientColor = AppTheme.colors.glassShadow,
-                    spotColor = AppTheme.colors.glassShadow
+                    blurRadius = 18.dp,
+                    offsetY = 6.dp
                 )
                 .frostedGlass(
                     shape = CircleShape,
                     containerColor = AppTheme.colors.glassSurfaceElevated,
-                    borderWidth = 1.dp,
+                    borderWidth = 0.75.dp,
                     borderHighlight = lockBorderHighlight,
                     borderEdge = AppTheme.colors.glassBorderEdge
                 )

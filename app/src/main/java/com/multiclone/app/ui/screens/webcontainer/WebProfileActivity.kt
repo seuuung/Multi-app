@@ -93,7 +93,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Brush
@@ -127,6 +126,7 @@ import com.multiclone.app.ui.components.BiometricLockGateScreen
 import com.multiclone.app.ui.components.FrostedGlassCanvas
 import com.multiclone.app.ui.components.TossHairlineDivider
 import com.multiclone.app.ui.components.frostedGlass
+import com.multiclone.app.ui.components.glassDropShadow
 import com.multiclone.app.ui.theme.AppTheme
 import com.multiclone.app.ui.theme.MultiCloneTheme
 import kotlinx.coroutines.launch
@@ -1388,29 +1388,54 @@ class WebProfileActivity : FragmentActivity() {
                 }
             )
             }
+            // 웹뷰 상·하단 경계 소프트 엣지 페이드 (터치 통과, 바 경계 자연 연결)
+            val edgeColor = AppTheme.colors.edgeFadeColor
+            Box(
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .fillMaxWidth()
+                    .height(10.dp)
+                    .background(
+                        Brush.verticalGradient(
+                            colors = listOf(edgeColor.copy(alpha = 0.42f), Color.Transparent)
+                        )
+                    )
+            )
+            if (!isEditingAddress) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .fillMaxWidth()
+                        .height(18.dp)
+                        .background(
+                            Brush.verticalGradient(
+                                colors = listOf(Color.Transparent, edgeColor.copy(alpha = 0.55f))
+                            )
+                        )
+                )
+            }
             }
 
-            // Safari 스타일 플로팅 프로스트 글래스 하단 탐색 바 (주소 편집 중에는 숨겨 입력 공간 확보)
+            // Safari 스타일 플로팅 알약 프로스트 글래스 하단 탐색 바 (주소 편집 중에는 숨겨 입력 공간 확보)
             if (!isEditingAddress) {
-                val navBarShape = RoundedCornerShape(22.dp)
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 12.dp, vertical = 5.dp)
+                        .padding(horizontal = 16.dp, vertical = 6.dp)
                 ) {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(46.dp)
-                            .shadow(
-                                elevation = 10.dp,
-                                shape = navBarShape,
-                                ambientColor = AppTheme.colors.glassShadow,
-                                spotColor = AppTheme.colors.glassShadow
+                            .height(48.dp)
+                            .glassDropShadow(
+                                shape = CircleShape,
+                                blurRadius = 18.dp,
+                                offsetY = 6.dp
                             )
                             .frostedGlass(
-                                shape = navBarShape,
-                                containerColor = AppTheme.colors.glassSurfaceElevated
+                                shape = CircleShape,
+                                containerColor = AppTheme.colors.glassSurfaceElevated,
+                                borderWidth = 0.75.dp
                             )
                             .padding(horizontal = 6.dp),
                         horizontalArrangement = Arrangement.SpaceEvenly,

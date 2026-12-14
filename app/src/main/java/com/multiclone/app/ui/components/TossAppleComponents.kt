@@ -1,6 +1,7 @@
 package com.multiclone.app.ui.components
 
 import android.graphics.Bitmap
+import android.graphics.BlurMaskFilter
 import android.graphics.Canvas
 import android.graphics.drawable.BitmapDrawable
 import androidx.compose.animation.animateColorAsState
@@ -22,11 +23,15 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -51,14 +56,22 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.composed
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.ClipOp
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.Paint
+import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.addOutline
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.drawscope.clipPath
+import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -159,13 +172,103 @@ fun FrostedGlassCanvas(
 }
 
 /**
- * 반투명 프로스트 베이스 + 수직 광택 + 대각선 스페큘러 유리 림 테두리를 적용합니다.
+ * 반투명 유리 내부를 탁하게 물들이지 않고 바깥쪽에만 부드러운 드롭 섀도우를 그립니다.
+ * (Android 기본 Modifier.shadow의 반투명 내부 회색 비침 현상 해결)
+ */
+@Composable
+fun Modifier.glassDropShadow(
+    shape: Shape,
+    color: Color = AppTheme.colors.glassShadow,
+    blurRadius: Dp = 18.dp,
+    offsetY: Dp = 6.dp
+): Modifier = this.drawBehind {
+    val blurPx = blurRadius.toPx()
+    if (blurPx <= 0f || color.alpha <= 0f) return@drawBehind
+    val offsetYPx = offsetY.toPx()
+    val outline = shape.createOutline(size, layoutDirection, this)
+    val clipBoundary = Path().apply { addOutline(outline) }
+    val shadowPath = Path().apply {
+        addOutline(outline)
+        translate(Offset(0f, offsetYPx))
+    }
+    val paint = Paint().apply {
+        asFrameworkPaint().apply {
+            isAntiAlias = true
+            this.color = color.toArgb()
+            maskFilter = BlurMaskFilter(blurPx, BlurMaskFilter.Blur.NORMAL)
+        }
+    }
+    clipPath(clipBoundary, clipOp = ClipOp.Difference) {
+        drawIntoCanvas { canvas ->
+            canvas.drawPath(shadowPath, paint)
+        }
+    }
+}
+
+/**
+ * 상단 상태바 영역부터 스크롤 콘텐츠를 부드럽게 녹여내는 비선형 멀티스톱 엣지 페이드 스크림
+ */
+@Composable
+fun TopEdgeFadeScrim(
+    modifier: Modifier = Modifier,
+    extraFadeHeight: Dp = 32.dp
+) {
+    val statusTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
+    val fadeBase = AppTheme.colors.edgeFadeColor
+    Box(
+        modifier = modifier
+            .fillMaxWidth()
+            .height(statusTop + extraFadeHeight)
+            .background(
+                Brush.verticalGradient(
+                    colorStops = arrayOf(
+                        0.0f to fadeBase.copy(alpha = 0.96f),
+                        0.42f to fadeBase.copy(alpha = 0.78f),
+                        0.72f to fadeBase.copy(alpha = 0.34f),
+                        0.90f to fadeBase.copy(alpha = 0.08f),
+                        1.0f to Color.Transparent
+                    )
+                )
+            )
+    )
+}
+
+/**
+ * 하단 플로팅 글래스 독 뒤의 스크롤 콘텐츠를 부드럽게 감싸 녹여내는 비선형 멀티스톱 엣지 페이드 스크림
+ */
+@Composable
+fun BottomEdgeFadeScrim(
+    modifier: Modifier = Modifier,
+    extraFadeHeight: Dp = 96.dp
+) {
+    val navBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+    val fadeBase = AppTheme.colors.edgeFadeColor
+    Box(
+        modifier = modifier
+            .fillMaxWidth()
+            .height(navBottom + extraFadeHeight)
+            .background(
+                Brush.verticalGradient(
+                    colorStops = arrayOf(
+                        0.0f to Color.Transparent,
+                        0.26f to fadeBase.copy(alpha = 0.14f),
+                        0.56f to fadeBase.copy(alpha = 0.56f),
+                        0.82f to fadeBase.copy(alpha = 0.88f),
+                        1.0f to fadeBase.copy(alpha = 0.98f)
+                    )
+                )
+            )
+    )
+}
+
+/**
+ * 반투명 프로스트 베이스 + 상단 미세 광택 + 초미세 비대칭 스페큘러 유리 림 테두리를 적용합니다.
  */
 @Composable
 fun Modifier.frostedGlass(
     shape: Shape,
     containerColor: Color = AppTheme.colors.glassSurface,
-    borderWidth: Dp = 1.dp,
+    borderWidth: Dp = 0.65.dp,
     borderHighlight: Color = AppTheme.colors.glassBorderHighlight,
     borderEdge: Color = AppTheme.colors.glassBorderEdge
 ): Modifier {
@@ -175,23 +278,29 @@ fun Modifier.frostedGlass(
         .background(containerColor)
         .background(
             Brush.verticalGradient(
-                colors = listOf(
-                    colors.glassHighlightTop,
-                    colors.glassHighlightBottom
+                colorStops = arrayOf(
+                    0.0f to colors.glassHighlightTop,
+                    0.38f to colors.glassHighlightTop.copy(alpha = colors.glassHighlightTop.alpha * 0.22f),
+                    1.0f to colors.glassHighlightBottom
                 )
             )
         )
         .border(
             width = borderWidth,
             brush = Brush.linearGradient(
-                colors = listOf(borderHighlight, borderEdge)
+                colorStops = arrayOf(
+                    0.0f to borderHighlight,
+                    0.35f to borderHighlight.copy(alpha = borderHighlight.alpha * 0.28f),
+                    0.75f to borderEdge.copy(alpha = borderEdge.alpha * 0.55f),
+                    1.0f to borderEdge
+                )
             ),
             shape = shape
         )
 }
 
 /**
- * 프로스트 클리어 글래스 섹션 카드 (24dp 곡률, 대각선 스페큘러 유리 림)
+ * 프로스트 클리어 글래스 섹션 카드 (26dp 대곡률, 초미세 스페큘러 유리 림, 외곽 소프트 그림자)
  */
 @Composable
 fun TossSectionCard(
@@ -199,10 +308,11 @@ fun TossSectionCard(
     contentPadding: Dp = 20.dp,
     content: @Composable ColumnScope.() -> Unit
 ) {
-    val shape = RoundedCornerShape(24.dp)
+    val shape = RoundedCornerShape(26.dp)
     Column(
         modifier = modifier
             .fillMaxWidth()
+            .glassDropShadow(shape = shape, blurRadius = 16.dp, offsetY = 5.dp)
             .frostedGlass(shape = shape, containerColor = AppTheme.colors.glassSurface)
             .padding(contentPadding),
         content = content
@@ -217,10 +327,11 @@ fun AppleGroupedSurface(
     modifier: Modifier = Modifier,
     content: @Composable ColumnScope.() -> Unit
 ) {
-    val shape = RoundedCornerShape(24.dp)
+    val shape = RoundedCornerShape(26.dp)
     Column(
         modifier = modifier
             .fillMaxWidth()
+            .glassDropShadow(shape = shape, blurRadius = 16.dp, offsetY = 5.dp)
             .frostedGlass(shape = shape, containerColor = AppTheme.colors.glassSurface),
         content = content
     )

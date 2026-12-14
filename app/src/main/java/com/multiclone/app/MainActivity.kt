@@ -11,22 +11,29 @@ import androidx.activity.viewModels
 import androidx.fragment.app.FragmentActivity
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -39,7 +46,6 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
@@ -52,7 +58,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -68,10 +73,13 @@ import com.multiclone.app.engine.security.PrivacyConfigStore
 import com.multiclone.app.engine.workprofile.WorkProfileAdminReceiver
 import com.multiclone.app.ui.components.AppleSheetHandle
 import com.multiclone.app.ui.components.BiometricLockGateScreen
+import com.multiclone.app.ui.components.BottomEdgeFadeScrim
 import com.multiclone.app.ui.components.FrostedGlassCanvas
+import com.multiclone.app.ui.components.TopEdgeFadeScrim
 import com.multiclone.app.ui.components.TossPrimaryButton
 import com.multiclone.app.ui.components.TossSecondaryButton
 import com.multiclone.app.ui.components.frostedGlass
+import com.multiclone.app.ui.components.glassDropShadow
 import com.multiclone.app.ui.screens.appclone.AppCloneScreen
 import com.multiclone.app.ui.screens.home.HomeScreen
 import com.multiclone.app.ui.screens.settings.SettingsScreen
@@ -390,124 +398,127 @@ private fun MultiCloneRoot(
     }
 
     FrostedGlassCanvas {
-        Scaffold(
-            containerColor = Color.Transparent,
-            bottomBar = {
-                AppleTossBottomBar(
-                    selectedTab = selectedTab,
-                    onSelectTab = { selectedTab = it }
-                )
+        Box(modifier = Modifier.fillMaxSize()) {
+            Crossfade(
+                targetState = selectedTab,
+                animationSpec = tween(180),
+                label = "tabCrossfade"
+            ) { tab ->
+                when (tab) {
+                    MainTab.HOME -> HomeScreen(
+                        modifier = Modifier.fillMaxSize(),
+                        clonedApps = clonedApps,
+                        clonedAppStatuses = clonedAppStatuses,
+                        webProfiles = visibleWebProfiles,
+                        isMultiProfileSupported = settingsState.isMultiProfileSupported,
+                        canInstallPackages = settingsState.canInstallPackages,
+                        renameDraft = renameDraft,
+                        renameProgress = renameProgress,
+                        syncDraft = syncDraft,
+                        syncProgress = syncProgress,
+                        isCloneInstalled = viewModel::isCloneInstalled,
+                        onLaunchClonedApp = onLaunchInstalledPackage,
+                        onOpenSyncClonedApp = viewModel::openSyncClonedApp,
+                        onConfirmSyncClonedApp = viewModel::startSyncClonedApp,
+                        onDismissSyncDraft = viewModel::dismissSyncDraft,
+                        onOpenRenameClonedApp = viewModel::openRenameClonedApp,
+                        onUpdateRenameName = viewModel::updateRenameDraftName,
+                        onConfirmRenameClonedApp = viewModel::startRenameClonedApp,
+                        onDismissRenameDraft = viewModel::dismissRenameDraft,
+                        onOpenInstallPermissionSettings = onOpenInstallPermissionSettings,
+                        onUninstallClonedApp = onUninstallPackage,
+                        onRemoveClonedRecord = viewModel::deleteClonedRecord,
+                        onOpenWebProfile = onOpenWebProfile,
+                        onUpdateWebProfile = viewModel::updateWebProfile,
+                        onHideWebProfile = { profile -> onSetWebProfileHidden(profile, true) },
+                        onPinWebShortcut = viewModel::requestPinWebShortcut,
+                        onDeleteWebProfile = viewModel::deleteWebProfile,
+                        onNavigateToAppClone = { selectedTab = MainTab.APP_CLONE },
+                        onNavigateToWebContainer = { selectedTab = MainTab.WEB_CONTAINER }
+                    )
+
+                    MainTab.APP_CLONE -> AppCloneScreen(
+                        modifier = Modifier.fillMaxSize(),
+                        apps = installedApps,
+                        isLoading = isLoadingApps,
+                        includeSystemApps = includeSystemApps,
+                        canInstallPackages = settingsState.canInstallPackages,
+                        draft = selectedDraft,
+                        cloneProgress = cloneProgress,
+                        workProfileState = workProfileState,
+                        initialSubTabIndex = if (openWorkTabInitially) 1 else 0,
+                        onRefresh = { viewModel.loadInstalledApps(includeSystemApps) },
+                        onRefreshWorkProfile = viewModel::refreshWorkProfile,
+                        onToggleSystemApps = { viewModel.loadInstalledApps(it) },
+                        onSelectApp = viewModel::selectAppForClone,
+                        onUpdateTargetName = viewModel::updateDraftAppName,
+                        onUpdateTargetPackage = viewModel::updateDraftPackageName,
+                        onStartClone = viewModel::startClone,
+                        onDismissDraft = viewModel::dismissCloneDraft,
+                        onOpenInstallPermissionSettings = onOpenInstallPermissionSettings,
+                        onProvisionWorkProfile = onProvisionWorkProfile,
+                        onOpenWorkProfileSettings = onOpenWorkProfileSettings,
+                        onOpenMultiCloneInWorkProfile = viewModel::openMultiCloneInWorkProfile,
+                        onOpenWorkPlayStore = viewModel::openWorkPlayStore,
+                        onLaunchWorkApp = viewModel::launchWorkApp,
+                        onInstallOriginalApkIntoWork = viewModel::installOriginalApkIntoWorkProfile,
+                        onRemoveWorkProfile = viewModel::removeManagedWorkProfile
+                    )
+
+                    MainTab.WEB_CONTAINER -> WebContainerScreen(
+                        modifier = Modifier.fillMaxSize(),
+                        profiles = visibleWebProfiles,
+                        hiddenProfiles = hiddenWebProfiles,
+                        isHiddenVaultUnlocked = isHiddenVaultUnlocked,
+                        isMultiProfileSupported = settingsState.isMultiProfileSupported,
+                        onToggleHiddenVault = onToggleHiddenVault,
+                        onCreateProfile = onCreateWebProfile,
+                        onUpdateProfile = viewModel::updateWebProfile,
+                        onToggleProfileHidden = onSetWebProfileHidden,
+                        onOpenProfile = onOpenWebProfile,
+                        onPinShortcut = viewModel::requestPinWebShortcut,
+                        onDeleteProfile = viewModel::deleteWebProfile
+                    )
+
+                    MainTab.SETTINGS -> SettingsScreen(
+                        modifier = Modifier.fillMaxSize(),
+                        settingsState = settingsState,
+                        updateState = updateState,
+                        privacyPreferences = privacyPreferences,
+                        adBlockState = adBlockState,
+                        networkPrivacyState = networkPrivacyState,
+                        onOpenInstallPermissionSettings = onOpenInstallPermissionSettings,
+                        onCheckForUpdates = { viewModel.checkForUpdates(silentIfUpToDateOrError = false) },
+                        onOpenUpdateDialog = viewModel::openUpdateDialog,
+                        onSaveRepoSlug = viewModel::saveUpdateRepoSlug,
+                        onSaveGitHubToken = viewModel::saveGitHubToken,
+                        onClearGitHubToken = viewModel::clearGitHubToken,
+                        onToggleAutoCheck = viewModel::setAutoCheckOnStartup,
+                        onToggleSecureWindow = viewModel::setSecureWindowEnabled,
+                        onToggleBiometricLock = onToggleBiometricLock,
+                        onToggleAdBlock = viewModel::setAdBlockEnabled,
+                        onUpdateAdBlockFilters = viewModel::updateAdBlockFilters,
+                        onRemoveAdBlockAllowlistHost = viewModel::removeAdBlockAllowlistedHost,
+                        onToggleNetworkPrivacy = viewModel::setNetworkPrivacyEnabled,
+                        onSaveNetworkPrivacyConfig = viewModel::saveNetworkPrivacyConfig,
+                        onClearNetworkPrivacyLogs = viewModel::clearNetworkPrivacyDebugLogs,
+                        onRegenerateSigningKey = viewModel::regenerateSigningKey,
+                        onClearWorkCache = viewModel::clearWorkCache,
+                        onRefresh = viewModel::refreshSettings
+                    )
+                }
             }
-        ) { innerPadding ->
-        Crossfade(
-            targetState = selectedTab,
-            animationSpec = tween(170),
-            label = "tabCrossfade"
-        ) { tab ->
-            when (tab) {
-                MainTab.HOME -> HomeScreen(
-                    modifier = Modifier.padding(bottom = innerPadding.calculateBottomPadding()),
-                    clonedApps = clonedApps,
-                    clonedAppStatuses = clonedAppStatuses,
-                    webProfiles = visibleWebProfiles,
-                    isMultiProfileSupported = settingsState.isMultiProfileSupported,
-                    canInstallPackages = settingsState.canInstallPackages,
-                    renameDraft = renameDraft,
-                    renameProgress = renameProgress,
-                    syncDraft = syncDraft,
-                    syncProgress = syncProgress,
-                    isCloneInstalled = viewModel::isCloneInstalled,
-                    onLaunchClonedApp = onLaunchInstalledPackage,
-                    onOpenSyncClonedApp = viewModel::openSyncClonedApp,
-                    onConfirmSyncClonedApp = viewModel::startSyncClonedApp,
-                    onDismissSyncDraft = viewModel::dismissSyncDraft,
-                    onOpenRenameClonedApp = viewModel::openRenameClonedApp,
-                    onUpdateRenameName = viewModel::updateRenameDraftName,
-                    onConfirmRenameClonedApp = viewModel::startRenameClonedApp,
-                    onDismissRenameDraft = viewModel::dismissRenameDraft,
-                    onOpenInstallPermissionSettings = onOpenInstallPermissionSettings,
-                    onUninstallClonedApp = onUninstallPackage,
-                    onRemoveClonedRecord = viewModel::deleteClonedRecord,
-                    onOpenWebProfile = onOpenWebProfile,
-                    onUpdateWebProfile = viewModel::updateWebProfile,
-                    onHideWebProfile = { profile -> onSetWebProfileHidden(profile, true) },
-                    onPinWebShortcut = viewModel::requestPinWebShortcut,
-                    onDeleteWebProfile = viewModel::deleteWebProfile,
-                    onNavigateToAppClone = { selectedTab = MainTab.APP_CLONE },
-                    onNavigateToWebContainer = { selectedTab = MainTab.WEB_CONTAINER }
-                )
 
-                MainTab.APP_CLONE -> AppCloneScreen(
-                    modifier = Modifier.padding(bottom = innerPadding.calculateBottomPadding()),
-                    apps = installedApps,
-                    isLoading = isLoadingApps,
-                    includeSystemApps = includeSystemApps,
-                    canInstallPackages = settingsState.canInstallPackages,
-                    draft = selectedDraft,
-                    cloneProgress = cloneProgress,
-                    workProfileState = workProfileState,
-                    initialSubTabIndex = if (openWorkTabInitially) 1 else 0,
-                    onRefresh = { viewModel.loadInstalledApps(includeSystemApps) },
-                    onRefreshWorkProfile = viewModel::refreshWorkProfile,
-                    onToggleSystemApps = { viewModel.loadInstalledApps(it) },
-                    onSelectApp = viewModel::selectAppForClone,
-                    onUpdateTargetName = viewModel::updateDraftAppName,
-                    onUpdateTargetPackage = viewModel::updateDraftPackageName,
-                    onStartClone = viewModel::startClone,
-                    onDismissDraft = viewModel::dismissCloneDraft,
-                    onOpenInstallPermissionSettings = onOpenInstallPermissionSettings,
-                    onProvisionWorkProfile = onProvisionWorkProfile,
-                    onOpenWorkProfileSettings = onOpenWorkProfileSettings,
-                    onOpenMultiCloneInWorkProfile = viewModel::openMultiCloneInWorkProfile,
-                    onOpenWorkPlayStore = viewModel::openWorkPlayStore,
-                    onLaunchWorkApp = viewModel::launchWorkApp,
-                    onInstallOriginalApkIntoWork = viewModel::installOriginalApkIntoWorkProfile,
-                    onRemoveWorkProfile = viewModel::removeManagedWorkProfile
-                )
+            // 상단·하단 비선형 멀티스톱 엣지 페이드 스크림 (Scroll-Under 시 콘텐츠를 부드럽게 녹여냄)
+            TopEdgeFadeScrim(modifier = Modifier.align(Alignment.TopCenter))
+            BottomEdgeFadeScrim(modifier = Modifier.align(Alignment.BottomCenter))
 
-                MainTab.WEB_CONTAINER -> WebContainerScreen(
-                    modifier = Modifier.padding(bottom = innerPadding.calculateBottomPadding()),
-                    profiles = visibleWebProfiles,
-                    hiddenProfiles = hiddenWebProfiles,
-                    isHiddenVaultUnlocked = isHiddenVaultUnlocked,
-                    isMultiProfileSupported = settingsState.isMultiProfileSupported,
-                    onToggleHiddenVault = onToggleHiddenVault,
-                    onCreateProfile = onCreateWebProfile,
-                    onUpdateProfile = viewModel::updateWebProfile,
-                    onToggleProfileHidden = onSetWebProfileHidden,
-                    onOpenProfile = onOpenWebProfile,
-                    onPinShortcut = viewModel::requestPinWebShortcut,
-                    onDeleteProfile = viewModel::deleteWebProfile
-                )
-
-                MainTab.SETTINGS -> SettingsScreen(
-                    modifier = Modifier.padding(bottom = innerPadding.calculateBottomPadding()),
-                    settingsState = settingsState,
-                    updateState = updateState,
-                    privacyPreferences = privacyPreferences,
-                    adBlockState = adBlockState,
-                    networkPrivacyState = networkPrivacyState,
-                    onOpenInstallPermissionSettings = onOpenInstallPermissionSettings,
-                    onCheckForUpdates = { viewModel.checkForUpdates(silentIfUpToDateOrError = false) },
-                    onOpenUpdateDialog = viewModel::openUpdateDialog,
-                    onSaveRepoSlug = viewModel::saveUpdateRepoSlug,
-                    onSaveGitHubToken = viewModel::saveGitHubToken,
-                    onClearGitHubToken = viewModel::clearGitHubToken,
-                    onToggleAutoCheck = viewModel::setAutoCheckOnStartup,
-                    onToggleSecureWindow = viewModel::setSecureWindowEnabled,
-                    onToggleBiometricLock = onToggleBiometricLock,
-                    onToggleAdBlock = viewModel::setAdBlockEnabled,
-                    onUpdateAdBlockFilters = viewModel::updateAdBlockFilters,
-                    onRemoveAdBlockAllowlistHost = viewModel::removeAdBlockAllowlistedHost,
-                    onToggleNetworkPrivacy = viewModel::setNetworkPrivacyEnabled,
-                    onSaveNetworkPrivacyConfig = viewModel::saveNetworkPrivacyConfig,
-                    onClearNetworkPrivacyLogs = viewModel::clearNetworkPrivacyDebugLogs,
-                    onRegenerateSigningKey = viewModel::regenerateSigningKey,
-                    onClearWorkCache = viewModel::clearWorkCache,
-                    onRefresh = viewModel::refreshSettings
-                )
-            }
-        }
+            // 슬라이딩 스프링 프로스트 글래스 플로팅 독
+            AppleTossBottomBar(
+                modifier = Modifier.align(Alignment.BottomCenter),
+                selectedTab = selectedTab,
+                onSelectTab = { selectedTab = it }
+            )
         }
     }
 
@@ -523,89 +534,107 @@ private fun MultiCloneRoot(
 }
 
 /**
- * 미니멀 프로스트 클리어 스타일의 플로팅 글래스 하단 캡슐 탭바
+ * 스프링 슬라이딩 활성 필을 갖춘 미니멀 프로스트 클리어 플로팅 알약 글래스 독
  */
 @Composable
 private fun AppleTossBottomBar(
     selectedTab: MainTab,
-    onSelectTab: (MainTab) -> Unit
+    onSelectTab: (MainTab) -> Unit,
+    modifier: Modifier = Modifier
 ) {
-    val barShape = RoundedCornerShape(28.dp)
     val activePillBg = if (AppTheme.colors.isDark) {
-        Color(0x24FFFFFF)
+        Color(0x2BFFFFFF)
     } else {
-        Color(0x99FFFFFF)
+        Color(0xD9FFFFFF)
     }
     Box(
-        modifier = Modifier
+        modifier = modifier
             .fillMaxWidth()
             .navigationBarsPadding()
-            .padding(horizontal = 18.dp, vertical = 10.dp)
+            .padding(horizontal = 24.dp, vertical = 12.dp)
     ) {
-        Row(
+        BoxWithConstraints(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(64.dp)
-                .shadow(
-                    elevation = 14.dp,
-                    shape = barShape,
-                    ambientColor = AppTheme.colors.glassShadow,
-                    spotColor = AppTheme.colors.glassShadow
+                .height(58.dp)
+                .glassDropShadow(
+                    shape = CircleShape,
+                    blurRadius = 22.dp,
+                    offsetY = 8.dp
                 )
                 .frostedGlass(
-                    shape = barShape,
-                    containerColor = AppTheme.colors.glassSurfaceElevated
+                    shape = CircleShape,
+                    containerColor = AppTheme.colors.glassSurfaceElevated,
+                    borderWidth = 0.75.dp
                 )
-                .padding(horizontal = 6.dp, vertical = 5.dp),
-            verticalAlignment = Alignment.CenterVertically
+                .padding(5.dp)
         ) {
-            MainTab.entries.forEach { tab ->
-                val selected = tab == selectedTab
-                val contentColor by animateColorAsState(
-                    targetValue = if (selected) AppTheme.colors.accent else AppTheme.colors.textSecondary,
-                    animationSpec = tween(180),
-                    label = "tabColor"
-                )
-                val pillColor by animateColorAsState(
-                    targetValue = if (selected) activePillBg else Color.Transparent,
-                    animationSpec = tween(180),
-                    label = "tabPillColor"
-                )
-                val pillBorder by animateColorAsState(
-                    targetValue = if (selected) AppTheme.colors.glassBorderHighlight else Color.Transparent,
-                    animationSpec = tween(180),
-                    label = "tabPillBorder"
-                )
-                val pillShape = RoundedCornerShape(22.dp)
-                Column(
-                    modifier = Modifier
-                        .weight(1f)
-                        .clip(pillShape)
-                        .background(pillColor)
-                        .border(0.75.dp, pillBorder, pillShape)
-                        .clickable(
-                            interactionSource = remember { MutableInteractionSource() },
-                            indication = null
-                        ) { onSelectTab(tab) }
-                        .padding(vertical = 6.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.Center
-                ) {
-                    Icon(
-                        imageVector = tab.icon,
-                        contentDescription = tab.label,
-                        tint = contentColor,
-                        modifier = Modifier.size(23.dp)
+            val tabCount = MainTab.entries.size
+            val tabWidth = maxWidth / tabCount
+            val indicatorOffset by animateDpAsState(
+                targetValue = tabWidth * selectedTab.ordinal,
+                animationSpec = spring(
+                    dampingRatio = 0.78f,
+                    stiffness = 440f
+                ),
+                label = "dockPillOffset"
+            )
+
+            Box(
+                modifier = Modifier
+                    .offset(x = indicatorOffset)
+                    .width(tabWidth)
+                    .fillMaxHeight()
+                    .frostedGlass(
+                        shape = CircleShape,
+                        containerColor = activePillBg,
+                        borderWidth = 0.6.dp
                     )
-                    Spacer(modifier = Modifier.height(2.dp))
-                    Text(
-                        text = tab.label,
-                        fontSize = 11.sp,
-                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-                        letterSpacing = (-0.1).sp,
-                        color = contentColor,
-                        maxLines = 1
+            )
+
+            Row(
+                modifier = Modifier.fillMaxSize(),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                MainTab.entries.forEach { tab ->
+                    val selected = tab == selectedTab
+                    val contentColor by animateColorAsState(
+                        targetValue = if (selected) {
+                            AppTheme.colors.textPrimary
+                        } else {
+                            AppTheme.colors.textSecondary.copy(alpha = 0.78f)
+                        },
+                        animationSpec = tween(180),
+                        label = "tabColor"
                     )
+                    Column(
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxHeight()
+                            .clip(CircleShape)
+                            .clickable(
+                                interactionSource = remember { MutableInteractionSource() },
+                                indication = null
+                            ) { onSelectTab(tab) },
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.Center
+                    ) {
+                        Icon(
+                            imageVector = tab.icon,
+                            contentDescription = tab.label,
+                            tint = contentColor,
+                            modifier = Modifier.size(21.dp)
+                        )
+                        Spacer(modifier = Modifier.height(2.dp))
+                        Text(
+                            text = tab.label,
+                            fontSize = 10.5.sp,
+                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                            letterSpacing = (-0.1).sp,
+                            color = contentColor,
+                            maxLines = 1
+                        )
+                    }
                 }
             }
         }
