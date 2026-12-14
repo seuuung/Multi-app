@@ -43,8 +43,6 @@ import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
-import androidx.compose.animation.slideInVertically
-import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -53,13 +51,10 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.WindowInsets
-import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
-import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -140,7 +135,6 @@ import com.multiclone.app.ui.components.BiometricLockGateScreen
 import com.multiclone.app.ui.components.FrostedGlassCanvas
 import com.multiclone.app.ui.components.TossHairlineDivider
 import com.multiclone.app.ui.components.frostedGlass
-import com.multiclone.app.ui.components.glassDropShadow
 import com.multiclone.app.ui.theme.AppTheme
 import com.multiclone.app.ui.theme.MultiCloneTheme
 import kotlinx.coroutines.launch
@@ -1492,93 +1486,61 @@ class WebProfileActivity : FragmentActivity() {
                 )
             }
 
-            // 웹페이지 위에 직접 떠 있는 오버레이 플로팅 글래스 하단 바 (여백 띠 없음 · 스크롤 다운 시 부드럽게 숨김)
+            // 하단 바가 보일 때 웹뷰 하단 경계를 부드럽게 이어주는 미세 페이드
             androidx.compose.animation.AnimatedVisibility(
                 visible = effectiveBarsVisible && !isEditingAddress,
-                enter = slideInVertically(animationSpec = tween(220)) { it } + fadeIn(animationSpec = tween(180)),
-                exit = slideOutVertically(animationSpec = tween(200)) { it } + fadeOut(animationSpec = tween(150)),
+                enter = fadeIn(animationSpec = tween(180)),
+                exit = fadeOut(animationSpec = tween(140)),
                 modifier = Modifier.align(Alignment.BottomCenter)
             ) {
-                val navBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
-                Box(modifier = Modifier.fillMaxWidth()) {
-                    // 플로팅 바 뒤쪽으로 부드럽게 녹아드는 하단 엣지 페이드
-                    Box(
-                        modifier = Modifier
-                            .align(Alignment.BottomCenter)
-                            .fillMaxWidth()
-                            .height(navBottom + 84.dp)
-                            .background(
-                                Brush.verticalGradient(
-                                    colorStops = arrayOf(
-                                        0.0f to Color.Transparent,
-                                        0.45f to edgeColor.copy(alpha = 0.28f),
-                                        0.82f to edgeColor.copy(alpha = 0.62f),
-                                        1.0f to edgeColor.copy(alpha = 0.80f)
-                                    )
-                                )
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(8.dp)
+                        .background(
+                            Brush.verticalGradient(
+                                colors = listOf(Color.Transparent, edgeColor.copy(alpha = 0.28f))
                             )
-                    )
+                        )
+                )
+            }
+            }
 
+            // 상단 바와 대칭되는 슬림 프로스트 하단 탐색 바 (스크롤 다운 시 부드럽게 접힘 · 뒤로/앞으로 우측 배치)
+            AnimatedVisibility(
+                visible = effectiveBarsVisible && !isEditingAddress,
+                enter = expandVertically(
+                    animationSpec = tween(220),
+                    expandFrom = Alignment.Bottom
+                ) + fadeIn(animationSpec = tween(180)),
+                exit = shrinkVertically(
+                    animationSpec = tween(200),
+                    shrinkTowards = Alignment.Bottom
+                ) + fadeOut(animationSpec = tween(150))
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(AppTheme.colors.edgeFadeColor.copy(alpha = 0.94f))
+                ) {
+                    TossHairlineDivider()
                     Row(
                         modifier = Modifier
-                            .align(Alignment.BottomCenter)
                             .fillMaxWidth()
-                            .navigationBarsPadding()
-                            .padding(horizontal = 20.dp, vertical = 10.dp)
-                            .height(48.dp)
-                            .glassDropShadow(
-                                shape = CircleShape,
-                                blurRadius = 20.dp,
-                                offsetY = 7.dp
-                            )
-                            .frostedGlass(
-                                shape = CircleShape,
-                                containerColor = AppTheme.colors.glassSurfaceElevated,
-                                borderWidth = 0.75.dp
-                            )
-                            .padding(horizontal = 6.dp),
+                            .height(44.dp)
+                            .padding(horizontal = 8.dp),
                         horizontalArrangement = Arrangement.SpaceEvenly,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         IconButton(
-                            onClick = {
-                                forceShowBars()
-                                navigateBackSkippingInterstitial(webViewRef)
-                            },
-                            enabled = canGoBack,
-                            modifier = Modifier.size(40.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
-                                contentDescription = "뒤로",
-                                tint = if (canGoBack) AppTheme.colors.textPrimary else AppTheme.colors.textTertiary.copy(alpha = 0.4f),
-                                modifier = Modifier.size(21.dp)
-                            )
-                        }
-                        IconButton(
-                            onClick = {
-                                forceShowBars()
-                                navigateForward(webViewRef)
-                            },
-                            enabled = canGoForward,
-                            modifier = Modifier.size(40.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.AutoMirrored.Rounded.ArrowForward,
-                                contentDescription = "앞으로",
-                                tint = if (canGoForward) AppTheme.colors.textPrimary else AppTheme.colors.textTertiary.copy(alpha = 0.4f),
-                                modifier = Modifier.size(21.dp)
-                            )
-                        }
-                        IconButton(
                             onClick = navigateToProfileHome,
-                            modifier = Modifier.size(40.dp)
+                            modifier = Modifier.size(38.dp)
                         ) {
                             Icon(
                                 imageVector = Icons.Rounded.Home,
                                 contentDescription = "프로필 홈으로 이동",
                                 tint = AppTheme.colors.textPrimary,
-                                modifier = Modifier.size(22.dp)
+                                modifier = Modifier.size(21.dp)
                             )
                         }
                         IconButton(
@@ -1589,30 +1551,67 @@ class WebProfileActivity : FragmentActivity() {
                                     wv.reload()
                                 }
                             },
-                            modifier = Modifier.size(40.dp)
+                            modifier = Modifier.size(38.dp)
                         ) {
                             Icon(
                                 imageVector = if (desktopMode) Icons.Rounded.Computer else Icons.Rounded.PhoneAndroid,
                                 contentDescription = if (desktopMode) "데스크톱 모드" else "모바일 모드",
                                 tint = if (desktopMode) AppTheme.colors.accent else AppTheme.colors.textSecondary,
-                                modifier = Modifier.size(20.dp)
+                                modifier = Modifier.size(19.dp)
                             )
                         }
                         IconButton(
                             onClick = { showMoreToolsSheet = true },
-                            modifier = Modifier.size(40.dp)
+                            modifier = Modifier.size(38.dp)
                         ) {
                             Icon(
                                 imageVector = Icons.Rounded.MoreHoriz,
                                 contentDescription = "더보기",
                                 tint = AppTheme.colors.textSecondary,
-                                modifier = Modifier.size(21.dp)
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+                        IconButton(
+                            onClick = {
+                                forceShowBars()
+                                navigateBackSkippingInterstitial(webViewRef)
+                            },
+                            enabled = canGoBack,
+                            modifier = Modifier.size(38.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
+                                contentDescription = "뒤로",
+                                tint = if (canGoBack) AppTheme.colors.textPrimary else AppTheme.colors.textTertiary.copy(alpha = 0.4f),
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+                        IconButton(
+                            onClick = {
+                                forceShowBars()
+                                navigateForward(webViewRef)
+                            },
+                            enabled = canGoForward,
+                            modifier = Modifier.size(38.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Rounded.ArrowForward,
+                                contentDescription = "앞으로",
+                                tint = if (canGoForward) AppTheme.colors.textPrimary else AppTheme.colors.textTertiary.copy(alpha = 0.4f),
+                                modifier = Modifier.size(20.dp)
                             )
                         }
                     }
                 }
             }
-            }
+
+            // 하단 시스템 네비게이션 바 안전 영역 (상단 상태바 안전 영역과 대칭)
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(AppTheme.colors.edgeFadeColor.copy(alpha = 0.94f))
+                    .navigationBarsPadding()
+            )
         }
 
         // 정상 window.open() 자식 팝업 오버레이 (OAuth 로그인 등 window.opener 유지)
