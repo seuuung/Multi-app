@@ -93,8 +93,10 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
@@ -122,7 +124,9 @@ import com.multiclone.app.engine.web.adblock.AdBlockManager
 import com.multiclone.app.engine.web.adblock.AdBlockRuleMatcher
 import com.multiclone.app.ui.components.AppleSheetHandle
 import com.multiclone.app.ui.components.BiometricLockGateScreen
+import com.multiclone.app.ui.components.FrostedGlassCanvas
 import com.multiclone.app.ui.components.TossHairlineDivider
+import com.multiclone.app.ui.components.frostedGlass
 import com.multiclone.app.ui.theme.AppTheme
 import com.multiclone.app.ui.theme.MultiCloneTheme
 import kotlinx.coroutines.launch
@@ -555,19 +559,26 @@ class WebProfileActivity : FragmentActivity() {
             }
         }
 
-        Box(modifier = Modifier.fillMaxSize()) {
+        FrostedGlassCanvas(modifier = Modifier.fillMaxSize()) {
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .background(AppTheme.colors.glassSheet)
                 .navigationBarsPadding()
                 .imePadding()
         ) {
-            // Safari 스타일 미니멀 프로스트 상단 바
+            // Safari 스타일 미니멀 프로스트 글래스 상단 바
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .background(AppTheme.colors.glassSheet)
+                    .background(AppTheme.colors.glassSurface)
+                    .background(
+                        Brush.verticalGradient(
+                            colors = listOf(
+                                AppTheme.colors.glassHighlightTop,
+                                AppTheme.colors.glassHighlightBottom
+                            )
+                        )
+                    )
                     .statusBarsPadding()
             ) {
                 if (isEditingAddress) {
@@ -578,12 +589,16 @@ class WebProfileActivity : FragmentActivity() {
                             .padding(start = 12.dp, end = 6.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
+                        val editBarShape = RoundedCornerShape(14.dp)
                         Row(
                             modifier = Modifier
                                 .weight(1f)
                                 .height(38.dp)
-                                .clip(RoundedCornerShape(12.dp))
-                                .background(AppTheme.colors.inputBackground)
+                                .frostedGlass(
+                                    shape = editBarShape,
+                                    containerColor = AppTheme.colors.glassSurfaceElevated,
+                                    borderWidth = 0.85.dp
+                                )
                                 .padding(start = 10.dp, end = 4.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
@@ -667,13 +682,17 @@ class WebProfileActivity : FragmentActivity() {
                             .padding(start = 12.dp, end = 6.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        // 넓은 중앙 프로필/도메인 주소 캡슐 (탭하면 주소 입력 및 검색 모드로 전환)
+                        // 넓은 중앙 프로필/도메인 프로스트 글래스 주소 캡슐 (탭하면 주소 입력 및 검색 모드로 전환)
+                        val addressBarShape = RoundedCornerShape(14.dp)
                         Row(
                             modifier = Modifier
                                 .weight(1f)
                                 .height(36.dp)
-                                .clip(RoundedCornerShape(12.dp))
-                                .background(AppTheme.colors.inputBackground)
+                                .frostedGlass(
+                                    shape = addressBarShape,
+                                    containerColor = AppTheme.colors.glassSurfaceElevated,
+                                    borderWidth = 0.85.dp
+                                )
                                 .clickable { isEditingAddress = true }
                                 .padding(horizontal = 12.dp),
                             verticalAlignment = Alignment.CenterVertically
@@ -1371,80 +1390,95 @@ class WebProfileActivity : FragmentActivity() {
             }
             }
 
-            // Safari 스타일 하단 슬림 탐색 바 (주소 편집 중에는 숨겨 입력 공간 확보)
+            // Safari 스타일 플로팅 프로스트 글래스 하단 탐색 바 (주소 편집 중에는 숨겨 입력 공간 확보)
             if (!isEditingAddress) {
-                TossHairlineDivider()
-                Row(
+                val navBarShape = RoundedCornerShape(22.dp)
+                Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(48.dp)
-                        .background(AppTheme.colors.glassSheet)
-                        .padding(horizontal = 8.dp),
-                    horizontalArrangement = Arrangement.SpaceEvenly,
-                    verticalAlignment = Alignment.CenterVertically
+                        .padding(horizontal = 12.dp, vertical = 5.dp)
                 ) {
-                    IconButton(
-                        onClick = { navigateBackSkippingInterstitial(webViewRef) },
-                        enabled = canGoBack,
-                        modifier = Modifier.size(40.dp)
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(46.dp)
+                            .shadow(
+                                elevation = 10.dp,
+                                shape = navBarShape,
+                                ambientColor = AppTheme.colors.glassShadow,
+                                spotColor = AppTheme.colors.glassShadow
+                            )
+                            .frostedGlass(
+                                shape = navBarShape,
+                                containerColor = AppTheme.colors.glassSurfaceElevated
+                            )
+                            .padding(horizontal = 6.dp),
+                        horizontalArrangement = Arrangement.SpaceEvenly,
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
-                            contentDescription = "뒤로",
-                            tint = if (canGoBack) AppTheme.colors.textPrimary else AppTheme.colors.textTertiary.copy(alpha = 0.4f),
-                            modifier = Modifier.size(21.dp)
-                        )
-                    }
-                    IconButton(
-                        onClick = { navigateForward(webViewRef) },
-                        enabled = canGoForward,
-                        modifier = Modifier.size(40.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Rounded.ArrowForward,
-                            contentDescription = "앞으로",
-                            tint = if (canGoForward) AppTheme.colors.textPrimary else AppTheme.colors.textTertiary.copy(alpha = 0.4f),
-                            modifier = Modifier.size(21.dp)
-                        )
-                    }
-                    IconButton(
-                        onClick = navigateToProfileHome,
-                        modifier = Modifier.size(40.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Home,
-                            contentDescription = "프로필 홈으로 이동",
-                            tint = AppTheme.colors.textPrimary,
-                            modifier = Modifier.size(22.dp)
-                        )
-                    }
-                    IconButton(
-                        onClick = {
-                            desktopMode = !desktopMode
-                            webViewRef?.let { wv ->
-                                applyUserAgent(wv, desktopMode)
-                                wv.reload()
-                            }
-                        },
-                        modifier = Modifier.size(40.dp)
-                    ) {
-                        Icon(
-                            imageVector = if (desktopMode) Icons.Rounded.Computer else Icons.Rounded.PhoneAndroid,
-                            contentDescription = if (desktopMode) "데스크톱 모드" else "모바일 모드",
-                            tint = if (desktopMode) AppTheme.colors.accent else AppTheme.colors.textSecondary,
-                            modifier = Modifier.size(20.dp)
-                        )
-                    }
-                    IconButton(
-                        onClick = { showMoreToolsSheet = true },
-                        modifier = Modifier.size(40.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.MoreHoriz,
-                            contentDescription = "더보기",
-                            tint = AppTheme.colors.textSecondary,
-                            modifier = Modifier.size(21.dp)
-                        )
+                        IconButton(
+                            onClick = { navigateBackSkippingInterstitial(webViewRef) },
+                            enabled = canGoBack,
+                            modifier = Modifier.size(40.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
+                                contentDescription = "뒤로",
+                                tint = if (canGoBack) AppTheme.colors.textPrimary else AppTheme.colors.textTertiary.copy(alpha = 0.4f),
+                                modifier = Modifier.size(21.dp)
+                            )
+                        }
+                        IconButton(
+                            onClick = { navigateForward(webViewRef) },
+                            enabled = canGoForward,
+                            modifier = Modifier.size(40.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Rounded.ArrowForward,
+                                contentDescription = "앞으로",
+                                tint = if (canGoForward) AppTheme.colors.textPrimary else AppTheme.colors.textTertiary.copy(alpha = 0.4f),
+                                modifier = Modifier.size(21.dp)
+                            )
+                        }
+                        IconButton(
+                            onClick = navigateToProfileHome,
+                            modifier = Modifier.size(40.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Home,
+                                contentDescription = "프로필 홈으로 이동",
+                                tint = AppTheme.colors.textPrimary,
+                                modifier = Modifier.size(22.dp)
+                            )
+                        }
+                        IconButton(
+                            onClick = {
+                                desktopMode = !desktopMode
+                                webViewRef?.let { wv ->
+                                    applyUserAgent(wv, desktopMode)
+                                    wv.reload()
+                                }
+                            },
+                            modifier = Modifier.size(40.dp)
+                        ) {
+                            Icon(
+                                imageVector = if (desktopMode) Icons.Rounded.Computer else Icons.Rounded.PhoneAndroid,
+                                contentDescription = if (desktopMode) "데스크톱 모드" else "모바일 모드",
+                                tint = if (desktopMode) AppTheme.colors.accent else AppTheme.colors.textSecondary,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+                        IconButton(
+                            onClick = { showMoreToolsSheet = true },
+                            modifier = Modifier.size(40.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.MoreHoriz,
+                                contentDescription = "더보기",
+                                tint = AppTheme.colors.textSecondary,
+                                modifier = Modifier.size(21.dp)
+                            )
+                        }
                     }
                 }
             }
@@ -1452,61 +1486,63 @@ class WebProfileActivity : FragmentActivity() {
 
         // 정상 window.open() 자식 팝업 오버레이 (OAuth 로그인 등 window.opener 유지)
         popupOverlayWebView?.let { childView ->
-            Column(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(AppTheme.colors.surface)
-                    .statusBarsPadding()
-                    .navigationBarsPadding()
-                    .imePadding()
-            ) {
-                Row(
+            FrostedGlassCanvas(modifier = Modifier.fillMaxSize()) {
+                Column(
                     modifier = Modifier
-                        .fillMaxWidth()
-                        .height(48.dp)
-                        .padding(horizontal = 12.dp),
-                    verticalAlignment = Alignment.CenterVertically
+                        .fillMaxSize()
+                        .statusBarsPadding()
+                        .navigationBarsPadding()
+                        .imePadding()
                 ) {
-                    Text(
-                        text = Uri.parse(popupOverlayUrl).host.orEmpty().removePrefix("www.")
-                            .ifBlank { "팝업 창" },
-                        style = MaterialTheme.typography.titleMedium,
-                        color = AppTheme.colors.textPrimary,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f)
-                    )
-                    IconButton(
-                        onClick = dismissPopupOverlay,
-                        modifier = Modifier.size(34.dp)
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(48.dp)
+                            .background(AppTheme.colors.glassSurface)
+                            .padding(horizontal = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Close,
-                            contentDescription = "팝업 닫기",
-                            tint = AppTheme.colors.textSecondary,
-                            modifier = Modifier.size(20.dp)
+                        Text(
+                            text = Uri.parse(popupOverlayUrl).host.orEmpty().removePrefix("www.")
+                                .ifBlank { "팝업 창" },
+                            style = MaterialTheme.typography.titleMedium,
+                            color = AppTheme.colors.textPrimary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f)
                         )
-                    }
-                }
-                TossHairlineDivider()
-                AndroidView(
-                    modifier = Modifier.fillMaxSize(),
-                    factory = { ctx ->
-                        FrameLayout(ctx).apply {
-                            (childView.parent as? ViewGroup)?.removeView(childView)
-                            addView(
-                                childView,
-                                FrameLayout.LayoutParams(
-                                    ViewGroup.LayoutParams.MATCH_PARENT,
-                                    ViewGroup.LayoutParams.MATCH_PARENT
-                                )
+                        IconButton(
+                            onClick = dismissPopupOverlay,
+                            modifier = Modifier.size(34.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Close,
+                                contentDescription = "팝업 닫기",
+                                tint = AppTheme.colors.textSecondary,
+                                modifier = Modifier.size(20.dp)
                             )
                         }
-                    },
-                    onRelease = { container ->
-                        container.removeAllViews()
                     }
-                )
+                    TossHairlineDivider()
+                    AndroidView(
+                        modifier = Modifier.fillMaxSize(),
+                        factory = { ctx ->
+                            FrameLayout(ctx).apply {
+                                (childView.parent as? ViewGroup)?.removeView(childView)
+                                addView(
+                                    childView,
+                                    FrameLayout.LayoutParams(
+                                        ViewGroup.LayoutParams.MATCH_PARENT,
+                                        ViewGroup.LayoutParams.MATCH_PARENT
+                                    )
+                                )
+                            }
+                        },
+                        onRelease = { container ->
+                            container.removeAllViews()
+                        }
+                    )
+                }
             }
         }
 
@@ -1640,6 +1676,33 @@ class WebProfileActivity : FragmentActivity() {
                         )
                     }
 
+                    TossHairlineDivider()
+
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(14.dp))
+                            .clickable {
+                                showMoreToolsSheet = false
+                                onClose()
+                            }
+                            .padding(horizontal = 6.dp, vertical = 15.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Close,
+                            contentDescription = null,
+                            tint = AppTheme.colors.textPrimary,
+                            modifier = Modifier.size(21.dp)
+                        )
+                        Spacer(modifier = Modifier.width(14.dp))
+                        Text(
+                            text = "닫기",
+                            style = MaterialTheme.typography.bodyLarge,
+                            color = AppTheme.colors.textPrimary
+                        )
+                    }
+
                     Spacer(modifier = Modifier.height(8.dp))
                 }
             }
@@ -1685,8 +1748,11 @@ class WebProfileActivity : FragmentActivity() {
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clip(RoundedCornerShape(16.dp))
-                                .background(AppTheme.colors.inputBackground)
+                                .frostedGlass(
+                                    shape = RoundedCornerShape(16.dp),
+                                    containerColor = AppTheme.colors.glassSurface,
+                                    borderWidth = 0.85.dp
+                                )
                                 .padding(horizontal = 16.dp, vertical = 14.dp),
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
@@ -1727,8 +1793,11 @@ class WebProfileActivity : FragmentActivity() {
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clip(RoundedCornerShape(16.dp))
-                                .background(AppTheme.colors.inputBackground)
+                                .frostedGlass(
+                                    shape = RoundedCornerShape(16.dp),
+                                    containerColor = AppTheme.colors.glassSurface,
+                                    borderWidth = 0.85.dp
+                                )
                                 .padding(horizontal = 16.dp, vertical = 14.dp),
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
