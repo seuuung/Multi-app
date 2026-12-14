@@ -112,6 +112,7 @@ import com.multiclone.app.engine.network.NetworkPrivacyController
 import com.multiclone.app.engine.security.BiometricAuthHelper
 import com.multiclone.app.engine.security.PrivacyConfigStore
 import com.multiclone.app.engine.web.WebChromeCompatHelper
+import com.multiclone.app.engine.web.WebHistoryFallbackNavigator
 import com.multiclone.app.engine.web.WebNavigationStateStore
 import com.multiclone.app.engine.web.WebProfileManager
 import com.multiclone.app.engine.web.WebShortcutManager
@@ -148,6 +149,11 @@ class WebProfileActivity : FragmentActivity() {
     private var latestScrollX: Int = 0
     private var latestScrollY: Int = 0
     private var isAwaitingInitialScrollRestore: Boolean = false
+    private var isRestoringInitialSession: Boolean = false
+    private var isNavigatingViaFallback: Boolean = false
+    private var pendingClearHistoryAfterFallback: Boolean = false
+    private var pendingNativeHistoryStep: Boolean = false
+    private val historyFallbackNavigator = WebHistoryFallbackNavigator()
     private var pendingScrollSaveRunnable: Runnable? = null
 
     private var filePathCallback: ValueCallback<Array<Uri>>? = null
@@ -299,7 +305,7 @@ class WebProfileActivity : FragmentActivity() {
     }
 
     override fun onPause() {
-        persistActiveNavigationState()
+        persistActiveNavigationState(includeWebViewSnapshot = true, asyncBlobWrite = false)
         activeProfileKey?.let { profileManager.flushCookies(it) }
         activeChildPopupWebView?.onPause()
         activeWebView?.onPause()
@@ -307,24 +313,58 @@ class WebProfileActivity : FragmentActivity() {
     }
 
     override fun onStop() {
-        persistActiveNavigationState()
+        persistActiveNavigationState(includeWebViewSnapshot = true, asyncBlobWrite = false)
         activeProfileKey?.let { profileManager.flushCookies(it) }
         super.onStop()
     }
 
-    private fun persistActiveNavigationState() {
+    private fun persistActiveNavigationState(
+        includeWebViewSnapshot: Boolean = true,
+        asyncBlobWrite: Boolean = false
+    ) {
         val key = activeProfileKey ?: return
-        if (isAwaitingInitialScrollRestore) return
+        if (isAwaitingInitialScrollRestore || isRestoringInitialSession) return
         val webView = activeWebView
         val urlToSave = webView?.url?.takeIf { isAllowedWebUrl(it) } ?: latestVisitedUrl
+        if (urlToSave.isNullOrBlank() || WebNavigationStateStore.isTransientInterstitialUrl(urlToSave)) {
+            return
+        }
         val scrollX = webView?.scrollX ?: latestScrollX
         val scrollY = webView?.scrollY ?: latestScrollY
+
+        val backForwardList = runCatching { webView?.copyBackForwardList() }.getOrNull()
+        val (nativeUrls, nativeIndex) = extractNativeHistory(backForwardList)
+        val mergedHistory = if (nativeUrls.isNotEmpty()) {
+            historyFallbackNavigator.buildMergedHistory(nativeUrls, nativeIndex)
+        } else {
+            null
+        }
+
         navigationStateStore.saveState(
             profileKey = key,
             url = urlToSave,
             scrollX = scrollX,
-            scrollY = scrollY
+            scrollY = scrollY,
+            historyUrls = mergedHistory?.first,
+            currentHistoryIndex = mergedHistory?.second ?: -1
         )
+
+        if (includeWebViewSnapshot &&
+            webView != null &&
+            backForwardList != null &&
+            backForwardList.size > 0 &&
+            !pendingClearHistoryAfterFallback
+        ) {
+            val stateBundle = Bundle()
+            val savedList = runCatching { webView.saveState(stateBundle) }.getOrNull()
+            if (savedList != null && savedList.size > 0 && !stateBundle.isEmpty) {
+                navigationStateStore.saveWebViewStateBundle(
+                    profileKey = key,
+                    bundle = stateBundle,
+                    async = asyncBlobWrite
+                )
+            }
+        }
     }
 
     private fun applyExcludeFromRecents(exclude: Boolean) {
@@ -434,6 +474,10 @@ class WebProfileActivity : FragmentActivity() {
             val resolved = WebUrlResolver.resolveInput(addressField.text)
             if (resolved != null) {
                 isAwaitingInitialScrollRestore = false
+                isNavigatingViaFallback = false
+                pendingClearHistoryAfterFallback = false
+                pendingNativeHistoryStep = false
+                historyFallbackNavigator.onUserNavigatedToNewPage()
                 currentUrl = resolved
                 latestVisitedUrl = resolved
                 latestScrollX = 0
@@ -447,6 +491,10 @@ class WebProfileActivity : FragmentActivity() {
 
         val navigateToProfileHome: () -> Unit = {
             isAwaitingInitialScrollRestore = false
+            isNavigatingViaFallback = false
+            pendingClearHistoryAfterFallback = false
+            pendingNativeHistoryStep = false
+            historyFallbackNavigator.onUserNavigatedToNewPage()
             currentUrl = profile.url
             latestVisitedUrl = profile.url
             currentPageUrlForAdBlock = profile.url
@@ -735,16 +783,28 @@ class WebProfileActivity : FragmentActivity() {
             AndroidView(
                 modifier = Modifier.fillMaxSize(),
                 factory = { ctx ->
-                    var pendingRestoreScroll: Pair<Int, Int>? = restoredState
+                    val factoryRestoredState = navigationStateStore.loadState(profile.profileKey)
+                    val factoryStateBundle = navigationStateStore.loadWebViewStateBundle(profile.profileKey)
+                    val factoryInitialUrl = factoryRestoredState?.lastUrl
+                        ?.takeIf { isAllowedWebUrl(it) }
+                        ?: profile.url
+
+                    var pendingRestoreScroll: Pair<Int, Int>? = factoryRestoredState
                         ?.takeIf { it.scrollX > 0 || it.scrollY > 0 }
                         ?.let { it.scrollX to it.scrollY }
                     var userTouchedScroll = false
                     var initialLoadFinished = false
+                    historyFallbackNavigator.clear()
+                    isNavigatingViaFallback = false
+                    pendingClearHistoryAfterFallback = false
+                    pendingNativeHistoryStep = false
+                    isRestoringInitialSession = true
                     isAwaitingInitialScrollRestore = pendingRestoreScroll != null
-                    latestVisitedUrl = initialUrl
-                    currentPageUrlForAdBlock = initialUrl
-                    latestScrollX = restoredState?.scrollX ?: 0
-                    latestScrollY = restoredState?.scrollY ?: 0
+                    currentUrl = factoryInitialUrl
+                    latestVisitedUrl = factoryInitialUrl
+                    currentPageUrlForAdBlock = factoryInitialUrl
+                    latestScrollX = factoryRestoredState?.scrollX ?: 0
+                    latestScrollY = factoryRestoredState?.scrollY ?: 0
 
                     fun applyPendingScrollRestore(view: WebView, finalPass: Boolean) {
                         val target = pendingRestoreScroll ?: return
@@ -880,7 +940,9 @@ class WebProfileActivity : FragmentActivity() {
                                 view: WebView?,
                                 detail: RenderProcessGoneDetail?
                             ): Boolean {
-                                persistActiveNavigationState()
+                                // 렌더러가 이미 종료된 시점이므로 빈 WebView 스냅샷으로 덮어쓰지 않고
+                                // 마지막 정상 저장본을 유지한 채 메타데이터만 안전하게 동기화합니다.
+                                persistActiveNavigationState(includeWebViewSnapshot = false)
                                 view?.post {
                                     Toast.makeText(
                                         this@WebProfileActivity,
@@ -905,8 +967,8 @@ class WebProfileActivity : FragmentActivity() {
                                     latestVisitedUrl = url
                                     currentPageUrlForAdBlock = url
                                 }
-                                canGoBack = view?.canGoBack() == true
-                                canGoForward = view?.canGoForward() == true
+                                canGoBack = hasEffectiveBackHistory(view)
+                                canGoForward = hasEffectiveForwardHistory(view)
                             }
 
                             override fun onPageCommitVisible(view: WebView?, url: String?) {
@@ -932,34 +994,45 @@ class WebProfileActivity : FragmentActivity() {
                                 isReload: Boolean
                             ) {
                                 super.doUpdateVisitedHistory(view, url, isReload)
+                                if (!isReload &&
+                                    !isNavigatingViaFallback &&
+                                    !pendingNativeHistoryStep &&
+                                    initialLoadFinished
+                                ) {
+                                    historyFallbackNavigator.onUserNavigatedToNewPage()
+                                }
                                 if (!url.isNullOrBlank() && isAllowedWebUrl(url)) {
                                     currentUrl = url
                                     latestVisitedUrl = url
                                     currentPageUrlForAdBlock = url
-                                    if (!isAwaitingInitialScrollRestore) {
-                                        navigationStateStore.saveState(
-                                            profileKey = profile.profileKey,
-                                            url = url,
-                                            scrollX = view?.scrollX ?: latestScrollX,
-                                            scrollY = view?.scrollY ?: latestScrollY
+                                    if (!isAwaitingInitialScrollRestore && !isRestoringInitialSession) {
+                                        persistActiveNavigationState(
+                                            includeWebViewSnapshot = true,
+                                            asyncBlobWrite = true
                                         )
                                     }
                                 }
-                                canGoBack = view?.canGoBack() == true
-                                canGoForward = view?.canGoForward() == true
+                                canGoBack = hasEffectiveBackHistory(view)
+                                canGoForward = hasEffectiveForwardHistory(view)
                             }
 
                             override fun onPageFinished(view: WebView?, url: String?) {
                                 isLoadingState.value = false
                                 initialLoadFinished = true
+                                if (pendingClearHistoryAfterFallback) {
+                                    pendingClearHistoryAfterFallback = false
+                                    isNavigatingViaFallback = false
+                                    view?.clearHistory()
+                                }
+                                pendingNativeHistoryStep = false
                                 blockedAdsCount = blockedAdsAtomic.get()
                                 if (!url.isNullOrBlank() && isAllowedWebUrl(url)) {
                                     currentUrl = url
                                     latestVisitedUrl = url
                                     currentPageUrlForAdBlock = url
                                 }
-                                canGoBack = view?.canGoBack() == true
-                                canGoForward = view?.canGoForward() == true
+                                canGoBack = hasEffectiveBackHistory(view)
+                                canGoForward = hasEffectiveForwardHistory(view)
                                 profileManager.flushCookies(profile.profileKey)
 
                                 val activeUrl = url?.takeIf { isAllowedWebUrl(it) } ?: currentPageUrlForAdBlock
@@ -973,12 +1046,9 @@ class WebProfileActivity : FragmentActivity() {
                                 if (view != null && pendingRestoreScroll != null) {
                                     applyPendingScrollRestore(view, finalPass = true)
                                 } else {
-                                    val savedUrl = url?.takeIf { isAllowedWebUrl(it) } ?: latestVisitedUrl
-                                    navigationStateStore.saveState(
-                                        profileKey = profile.profileKey,
-                                        url = savedUrl,
-                                        scrollX = view?.scrollX ?: latestScrollX,
-                                        scrollY = view?.scrollY ?: latestScrollY
+                                    persistActiveNavigationState(
+                                        includeWebViewSnapshot = true,
+                                        asyncBlobWrite = true
                                     )
                                 }
                             }
@@ -1234,7 +1304,55 @@ class WebProfileActivity : FragmentActivity() {
                         webViewRef = this
                         activeWebView = this
                         networkPrivacyController.ensureReadyForWebView {
-                            loadUrl(initialUrl)
+                            if (activeWebView !== this) return@ensureReadyForWebView
+                            var restoredNatively = false
+                            if (factoryStateBundle != null) {
+                                val restoredList = runCatching { restoreState(factoryStateBundle) }.getOrNull()
+                                val restoredCurrentUrl = restoredList?.currentItem?.url
+                                if (restoredList != null &&
+                                    restoredList.size > 0 &&
+                                    !restoredCurrentUrl.isNullOrBlank() &&
+                                    isAllowedWebUrl(restoredCurrentUrl) &&
+                                    !WebNavigationStateStore.isTransientInterstitialUrl(restoredCurrentUrl)
+                                ) {
+                                    restoredNatively = true
+                                    currentUrl = restoredCurrentUrl
+                                    latestVisitedUrl = restoredCurrentUrl
+                                    currentPageUrlForAdBlock = restoredCurrentUrl
+
+                                    val (nativeUrls, nativeIndex) = extractNativeHistory(restoredList)
+                                    if (factoryRestoredState != null && factoryRestoredState.historyUrls.isNotEmpty()) {
+                                        historyFallbackNavigator.seedMissingEdges(
+                                            savedHistoryUrls = factoryRestoredState.historyUrls,
+                                            savedIndex = factoryRestoredState.currentHistoryIndex,
+                                            nativeUrls = nativeUrls,
+                                            nativeIndex = nativeIndex
+                                        )
+                                    }
+                                    if (factoryRestoredState?.lastUrl != restoredCurrentUrl) {
+                                        pendingRestoreScroll = null
+                                        isAwaitingInitialScrollRestore = false
+                                    }
+                                    canGoBack = hasEffectiveBackHistory(this)
+                                    canGoForward = hasEffectiveForwardHistory(this)
+                                } else {
+                                    navigationStateStore.clearWebViewStateBlob(profile.profileKey)
+                                    clearHistory()
+                                }
+                            }
+                            isRestoringInitialSession = false
+
+                            if (!restoredNatively) {
+                                if (factoryRestoredState != null && factoryRestoredState.historyUrls.isNotEmpty()) {
+                                    historyFallbackNavigator.seedFullFallback(
+                                        historyUrls = factoryRestoredState.historyUrls,
+                                        currentIndex = factoryRestoredState.currentHistoryIndex
+                                    )
+                                }
+                                canGoBack = hasEffectiveBackHistory(this)
+                                canGoForward = hasEffectiveForwardHistory(this)
+                                loadUrl(factoryInitialUrl)
+                            }
                         }
                     }
                 },
@@ -1242,7 +1360,7 @@ class WebProfileActivity : FragmentActivity() {
                     dismissPopupOverlay()
                     pendingScrollSaveRunnable?.let { view.removeCallbacks(it) }
                     pendingScrollSaveRunnable = null
-                    persistActiveNavigationState()
+                    persistActiveNavigationState(includeWebViewSnapshot = true, asyncBlobWrite = false)
                     if (activeWebView === view) {
                         activeWebView = null
                     }
@@ -1278,7 +1396,7 @@ class WebProfileActivity : FragmentActivity() {
                         )
                     }
                     IconButton(
-                        onClick = { webViewRef?.goForward() },
+                        onClick = { navigateForward(webViewRef) },
                         enabled = canGoForward,
                         modifier = Modifier.size(40.dp)
                     ) {
@@ -1671,23 +1789,125 @@ class WebProfileActivity : FragmentActivity() {
         }
     }
 
-    private fun navigateBackSkippingInterstitial(webView: WebView?) {
-        val view = webView ?: return
-        val history = view.copyBackForwardList()
-        val currentIdx = history.currentIndex
-        if (currentIdx <= 0) return
+    private fun extractNativeHistory(
+        history: android.webkit.WebBackForwardList?
+    ): Pair<List<String>, Int> {
+        if (history == null || history.size <= 0) return emptyList<String>() to -1
+        val rawUrls = ArrayList<String>(history.size)
+        for (i in 0 until history.size) {
+            rawUrls.add(history.getItemAtIndex(i)?.url.orEmpty())
+        }
+        val fallbackUrl = history.currentItem?.url
+            ?.takeIf { isAllowedWebUrl(it) && !WebNavigationStateStore.isTransientInterstitialUrl(it) }
+            ?: return emptyList<String>() to -1
+        return WebNavigationStateStore.sanitizeHistory(
+            urls = rawUrls,
+            currentIndex = history.currentIndex,
+            fallbackLastUrl = fallbackUrl
+        )
+    }
 
+    private fun extractNativeSlice(webView: WebView, fromCurrentToEnd: Boolean): List<String> {
+        val history = runCatching { webView.copyBackForwardList() }.getOrNull() ?: return emptyList()
+        val (urls, currentIndex) = extractNativeHistory(history)
+        if (urls.isEmpty() || currentIndex !in urls.indices) {
+            val current = webView.url?.takeIf {
+                isAllowedWebUrl(it) && !WebNavigationStateStore.isTransientInterstitialUrl(it)
+            }
+            return if (current != null) listOf(current) else emptyList()
+        }
+        return if (fromCurrentToEnd) {
+            urls.subList(currentIndex, urls.size)
+        } else {
+            urls.subList(0, currentIndex + 1)
+        }
+    }
+
+    private fun findPreviousNonInterstitialIndex(webView: WebView?): Int {
+        val history = runCatching { webView?.copyBackForwardList() }.getOrNull() ?: return -1
+        val currentIdx = history.currentIndex
+        if (currentIdx <= 0) return -1
         var targetIdx = currentIdx - 1
-        while (targetIdx > 0 &&
+        while (targetIdx >= 0 &&
             WebNavigationStateStore.isTransientInterstitialUrl(history.getItemAtIndex(targetIdx)?.url)
         ) {
             targetIdx--
         }
-        val steps = targetIdx - currentIdx
-        if (view.canGoBackOrForward(steps)) {
-            view.goBackOrForward(steps)
-        } else if (view.canGoBack()) {
+        return targetIdx
+    }
+
+    private fun hasEffectiveBackHistory(webView: WebView?): Boolean {
+        if (!pendingClearHistoryAfterFallback && findPreviousNonInterstitialIndex(webView) >= 0) {
+            return true
+        }
+        return historyFallbackNavigator.canGoBack()
+    }
+
+    private fun hasEffectiveForwardHistory(webView: WebView?): Boolean {
+        if (!pendingClearHistoryAfterFallback && webView?.canGoForward() == true) {
+            return true
+        }
+        return historyFallbackNavigator.canGoForward()
+    }
+
+    private fun navigateBackSkippingInterstitial(webView: WebView?) {
+        val view = webView ?: return
+        isAwaitingInitialScrollRestore = false
+        if (!pendingClearHistoryAfterFallback) {
+            val history = runCatching { view.copyBackForwardList() }.getOrNull()
+            val currentIdx = history?.currentIndex ?: -1
+            val targetIdx = findPreviousNonInterstitialIndex(view)
+            if (targetIdx >= 0 && currentIdx > targetIdx) {
+                val steps = targetIdx - currentIdx
+                if (view.canGoBackOrForward(steps)) {
+                    pendingNativeHistoryStep = true
+                    view.goBackOrForward(steps)
+                    return
+                }
+            }
+        }
+        if (historyFallbackNavigator.canGoBack()) {
+            val nativeCurrentAndForward = if (pendingClearHistoryAfterFallback) {
+                listOfNotNull(latestVisitedUrl)
+            } else {
+                extractNativeSlice(view, fromCurrentToEnd = true)
+            }
+            val prevUrl = historyFallbackNavigator.stepBackFromNativeStart(nativeCurrentAndForward)
+            if (prevUrl != null) {
+                isNavigatingViaFallback = true
+                pendingClearHistoryAfterFallback = true
+                latestVisitedUrl = prevUrl
+                view.loadUrl(prevUrl)
+            }
+            return
+        }
+        if (!pendingClearHistoryAfterFallback && view.canGoBack()) {
+            pendingNativeHistoryStep = true
             view.goBack()
+        }
+    }
+
+    private fun navigateForward(webView: WebView?) {
+        val view = webView ?: return
+        isAwaitingInitialScrollRestore = false
+        if (!pendingClearHistoryAfterFallback && view.canGoForward()) {
+            pendingNativeHistoryStep = true
+            view.goForward()
+            return
+        }
+        if (historyFallbackNavigator.canGoForward()) {
+            val nativeBackAndCurrent = if (pendingClearHistoryAfterFallback) {
+                listOfNotNull(latestVisitedUrl)
+            } else {
+                extractNativeSlice(view, fromCurrentToEnd = false)
+            }
+            val nextUrl = historyFallbackNavigator.stepForwardFromNativeEnd(nativeBackAndCurrent)
+            if (nextUrl != null) {
+                isNavigatingViaFallback = true
+                pendingClearHistoryAfterFallback = true
+                latestVisitedUrl = nextUrl
+                view.loadUrl(nextUrl)
+            }
         }
     }
 
