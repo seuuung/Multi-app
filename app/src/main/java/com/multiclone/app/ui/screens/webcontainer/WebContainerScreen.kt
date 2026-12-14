@@ -1,6 +1,8 @@
 package com.multiclone.app.ui.screens.webcontainer
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -17,6 +19,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
@@ -25,7 +28,6 @@ import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.LockOpen
 import androidx.compose.material.icons.rounded.MoreHoriz
-import androidx.compose.foundation.border
 import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.PushPin
 import androidx.compose.material.icons.rounded.Visibility
@@ -35,6 +37,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
@@ -124,56 +127,23 @@ fun WebContainerScreen(
         showCreateSheet = true
     }
 
-    LazyColumn(
+    Box(
         modifier = modifier
             .fillMaxSize()
             .background(AppTheme.colors.background)
-            .statusBarsPadding(),
-        contentPadding = PaddingValues(bottom = 28.dp),
-        verticalArrangement = Arrangement.spacedBy(18.dp)
     ) {
-        item {
-            AppleLargeHeader(
-                title = "웹 컨테이너",
-                subtitle = "계정마다 완전히 분리된 독립 세션으로 실행해요",
-                trailing = {
-                    Row(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .size(34.dp)
-                                .clip(RoundedCornerShape(11.dp))
-                                .background(
-                                    if (isHiddenVaultUnlocked) {
-                                        AppTheme.colors.accentTint
-                                    } else {
-                                        AppTheme.colors.surface
-                                    }
-                                )
-                                .tossPressClickable(onClick = onToggleHiddenVault),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Icon(
-                                imageVector = if (isHiddenVaultUnlocked) {
-                                    Icons.Rounded.LockOpen
-                                } else {
-                                    Icons.Rounded.Lock
-                                },
-                                contentDescription = if (isHiddenVaultUnlocked) {
-                                    "숨김 공간 잠그기"
-                                } else {
-                                    "숨김 공간 열기"
-                                },
-                                tint = if (isHiddenVaultUnlocked) {
-                                    AppTheme.colors.accent
-                                } else {
-                                    AppTheme.colors.textSecondary
-                                },
-                                modifier = Modifier.size(18.dp)
-                            )
-                        }
+        LazyColumn(
+            modifier = Modifier
+                .fillMaxSize()
+                .statusBarsPadding(),
+            contentPadding = PaddingValues(bottom = 84.dp),
+            verticalArrangement = Arrangement.spacedBy(18.dp)
+        ) {
+            item {
+                AppleLargeHeader(
+                    title = "웹 컨테이너",
+                    subtitle = "계정마다 완전히 분리된 독립 세션으로 실행해요",
+                    trailing = {
                         Row(
                             modifier = Modifier
                                 .clip(RoundedCornerShape(12.dp))
@@ -197,9 +167,8 @@ fun WebContainerScreen(
                             )
                         }
                     }
-                }
-            )
-        }
+                )
+            }
 
         if (!isMultiProfileSupported) {
             item {
@@ -430,6 +399,52 @@ fun WebContainerScreen(
                         }
                     }
                 }
+            }
+        }
+    }
+
+        // 화면 우측 하단 고정 숨김 공간 잠금/해제 플로팅 버튼
+        Surface(
+            modifier = Modifier
+                .align(Alignment.BottomEnd)
+                .padding(end = 20.dp, bottom = 18.dp)
+                .size(48.dp)
+                .tossPressClickable(onClick = onToggleHiddenVault),
+            shape = CircleShape,
+            color = if (isHiddenVaultUnlocked) {
+                AppTheme.colors.accentTint
+            } else {
+                AppTheme.colors.surfaceElevated
+            },
+            shadowElevation = 6.dp,
+            border = BorderStroke(
+                width = if (isHiddenVaultUnlocked) 1.dp else 0.8.dp,
+                color = if (isHiddenVaultUnlocked) {
+                    AppTheme.colors.accent.copy(alpha = 0.28f)
+                } else {
+                    AppTheme.colors.divider
+                }
+            )
+        ) {
+            Box(contentAlignment = Alignment.Center) {
+                Icon(
+                    imageVector = if (isHiddenVaultUnlocked) {
+                        Icons.Rounded.LockOpen
+                    } else {
+                        Icons.Rounded.Lock
+                    },
+                    contentDescription = if (isHiddenVaultUnlocked) {
+                        "숨김 공간 잠그기"
+                    } else {
+                        "숨김 공간 열기"
+                    },
+                    tint = if (isHiddenVaultUnlocked) {
+                        AppTheme.colors.accent
+                    } else {
+                        AppTheme.colors.textSecondary
+                    },
+                    modifier = Modifier.size(21.dp)
+                )
             }
         }
     }
