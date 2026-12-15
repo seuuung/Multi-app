@@ -240,4 +240,34 @@ class WebNavigationStateStoreTest {
         assertNull(store.loadWebViewStateBytes("mc_web_a"))
         assertEquals(1, blob.deleteCount)
     }
+
+    @Test
+    fun loadInitialSnapshotReturnsPreloadedStateAndAsyncClearPreventsStaleWrite() {
+        val kv = FakeStorage()
+        val blob = FakeBlobStorage()
+        val store = WebNavigationStateStore(kv, blob)
+        val payload = WebViewStateBlobCodec.encodeEntries(
+            mapOf("WEBVIEW_CHROMIUM_STATE" to byteArrayOf(9, 8, 7, 6))
+        )!!
+
+        assertTrue(
+            store.saveState(
+                profileKey = "mc_web_async",
+                url = "https://example.com/b",
+                scrollX = 0,
+                scrollY = 400,
+                savedAtMillis = 5000L,
+                historyUrls = listOf("https://example.com/a", "https://example.com/b"),
+                currentHistoryIndex = 1
+            )
+        )
+        store.saveWebViewStateBytesAsync("mc_web_async", payload)
+        // 비동기 쓰기 직후 clearState 호출 시 세대 번호로 구버전 쓰기 차단
+        store.clearState("mc_web_async")
+        Thread.sleep(80L)
+
+        val (clearedState, _) = store.loadInitialSnapshot("mc_web_async")
+        assertNull(clearedState)
+        assertNull(store.loadWebViewStateBytes("mc_web_async"))
+    }
 }

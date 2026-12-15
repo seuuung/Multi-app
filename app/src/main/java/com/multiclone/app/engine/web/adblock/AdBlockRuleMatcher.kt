@@ -1,5 +1,7 @@
 package com.multiclone.app.engine.web.adblock
 
+import java.util.concurrent.ConcurrentHashMap
+
 /**
  * 도메인 계층(서브도메인 → 상위 도메인)을 순회해 고속으로 광고 요청 차단 여부를 판정합니다.
  * 메인 프레임 문서 탐색과 사용자 예외 허용 사이트는 절대 차단하지 않습니다.
@@ -10,6 +12,7 @@ class AdBlockRuleMatcher(
     val genericCosmeticSelectors: Set<String> = emptySet(),
     val siteCosmeticSelectors: Map<String, Set<String>> = emptyMap()
 ) {
+    private val requestHostBlockCache = ConcurrentHashMap<String, Boolean>()
 
     fun shouldBlockRequest(
         requestUrl: String,
@@ -20,8 +23,6 @@ class AdBlockRuleMatcher(
     ): Boolean {
         if (!enabled || isMainFrame || blockedDomains.isEmpty()) return false
 
-        val requestHost = AdBlockFilterParser.extractHost(requestUrl) ?: return false
-
         if (userAllowlistedHosts.isNotEmpty() && !pageUrl.isNullOrEmpty()) {
             val pageHost = AdBlockFilterParser.extractHost(pageUrl)
             if (pageHost != null && matchesDomainOrParent(pageHost, userAllowlistedHosts)) {
@@ -29,11 +30,37 @@ class AdBlockRuleMatcher(
             }
         }
 
-        if (exceptionDomains.isNotEmpty() && matchesDomainOrParent(requestHost, exceptionDomains)) {
-            return false
-        }
+        val requestHost = AdBlockFilterParser.extractHost(requestUrl) ?: return false
+        return isRequestHostBlocked(requestHost)
+    }
 
-        return matchesDomainOrParent(requestHost, blockedDomains)
+    /**
+     * 페이지 단위로 예외 허용 여부를 이미 판정한 핫패스(shouldInterceptRequest)용 고속 판정기입니다.
+     * 동일 요청 호스트의 판정 결과를 경량 캐시로 재사용해 도메인 계층 탐색 비용을 줄입니다.
+     */
+    fun shouldBlockRequestFast(
+        requestUrl: String,
+        isPageAllowlisted: Boolean,
+        isMainFrame: Boolean,
+        enabled: Boolean
+    ): Boolean {
+        if (!enabled || isMainFrame || isPageAllowlisted || blockedDomains.isEmpty()) return false
+        val requestHost = AdBlockFilterParser.extractHost(requestUrl) ?: return false
+        return isRequestHostBlocked(requestHost)
+    }
+
+    private fun isRequestHostBlocked(requestHost: String): Boolean {
+        requestHostBlockCache[requestHost]?.let { return it }
+        val blocked = if (exceptionDomains.isNotEmpty() && matchesDomainOrParent(requestHost, exceptionDomains)) {
+            false
+        } else {
+            matchesDomainOrParent(requestHost, blockedDomains)
+        }
+        if (requestHostBlockCache.size >= MAX_HOST_CACHE_SIZE) {
+            requestHostBlockCache.clear()
+        }
+        requestHostBlockCache[requestHost] = blocked
+        return blocked
     }
 
     /**
@@ -137,6 +164,8 @@ class AdBlockRuleMatcher(
     }
 
     companion object {
+        private const val MAX_HOST_CACHE_SIZE = 256
+
         private val LEGITIMATE_POPUP_AUTH_DOMAINS = setOf(
             "accounts.google.com",
             "kauth.kakao.com",

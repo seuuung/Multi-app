@@ -11,6 +11,7 @@ import android.os.Build
 import android.os.Bundle
 import android.os.Environment
 import android.os.Message
+import android.os.SystemClock
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
@@ -37,12 +38,8 @@ import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.fragment.app.FragmentActivity
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.core.tween
-import androidx.compose.animation.expandVertically
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -91,6 +88,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
@@ -100,11 +98,12 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.TextRange
@@ -123,6 +122,7 @@ import com.multiclone.app.engine.security.PrivacyConfigStore
 import com.multiclone.app.engine.web.WebChromeBarsVisibilityController
 import com.multiclone.app.engine.web.WebChromeCompatHelper
 import com.multiclone.app.engine.web.WebHistoryFallbackNavigator
+import com.multiclone.app.engine.web.WebNavigationState
 import com.multiclone.app.engine.web.WebNavigationStateStore
 import com.multiclone.app.engine.web.WebProfileManager
 import com.multiclone.app.engine.web.WebShortcutManager
@@ -137,7 +137,9 @@ import com.multiclone.app.ui.components.TossHairlineDivider
 import com.multiclone.app.ui.components.frostedGlass
 import com.multiclone.app.ui.theme.AppTheme
 import com.multiclone.app.ui.theme.MultiCloneTheme
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /**
  * 각 웹 프로필을 Apple Safari 스타일의 깔끔한 독립 창과 격리된 WebView Profile로 실행합니다.
@@ -157,6 +159,8 @@ class WebProfileActivity : FragmentActivity() {
     private var activeChildPopupWebView: WebView? = null
     @Volatile
     private var currentPageUrlForAdBlock: String? = null
+    @Volatile
+    private var isCurrentPageAllowlistedForAdBlock: Boolean = false
     private var latestVisitedUrl: String? = null
     private var latestScrollX: Int = 0
     private var latestScrollY: Int = 0
@@ -167,6 +171,8 @@ class WebProfileActivity : FragmentActivity() {
     private var pendingNativeHistoryStep: Boolean = false
     private val historyFallbackNavigator = WebHistoryFallbackNavigator()
     private var pendingScrollSaveRunnable: Runnable? = null
+    private var pendingSnapshotSaveRunnable: Runnable? = null
+    private var lastCookieFlushElapsedMs: Long = 0L
 
     private var filePathCallback: ValueCallback<Array<Uri>>? = null
 
@@ -229,6 +235,11 @@ class WebProfileActivity : FragmentActivity() {
             }
             activeProfileKey = verifiedProfile.profileKey
 
+            // 메인 스레드 디스크 I/O 블로킹 방지를 위해 초기 복원 상태를 IO 스레드에서 프리로드
+            val (preloadedState, preloadedBundle) = withContext(Dispatchers.IO) {
+                navigationStateStore.loadInitialSnapshot(verifiedProfile.profileKey)
+            }
+
             val container = (application as MultiCloneApplication).container
 
             setContent {
@@ -285,6 +296,8 @@ class WebProfileActivity : FragmentActivity() {
                     } else {
                         WebProfileWindowContent(
                             profile = verifiedProfile,
+                            preloadedState = preloadedState,
+                            preloadedBundle = preloadedBundle,
                             navigationStateStore = navigationStateStore,
                             adBlockManager = adBlockManager,
                             isMultiProfileSupported = profileManager.isMultiProfileSupported(),
@@ -317,17 +330,56 @@ class WebProfileActivity : FragmentActivity() {
     }
 
     override fun onPause() {
+        cancelPendingSnapshotSave(activeWebView)
         persistActiveNavigationState(includeWebViewSnapshot = true, asyncBlobWrite = false)
-        activeProfileKey?.let { profileManager.flushCookies(it) }
+        activeProfileKey?.let { flushCookiesThrottled(it, force = true) }
         activeChildPopupWebView?.onPause()
         activeWebView?.onPause()
         super.onPause()
     }
 
     override fun onStop() {
+        cancelPendingSnapshotSave(activeWebView)
         persistActiveNavigationState(includeWebViewSnapshot = true, asyncBlobWrite = false)
-        activeProfileKey?.let { profileManager.flushCookies(it) }
+        activeProfileKey?.let { flushCookiesThrottled(it, force = true) }
         super.onStop()
+    }
+
+    private fun updateAdBlockPageContext(url: String?) {
+        currentPageUrlForAdBlock = url
+        isCurrentPageAllowlistedForAdBlock = adBlockManager.isSiteAllowlisted(url)
+    }
+
+    private fun flushCookiesThrottled(profileKey: String, force: Boolean = false) {
+        val now = SystemClock.elapsedRealtime()
+        if (force || now - lastCookieFlushElapsedMs >= COOKIE_FLUSH_THROTTLE_MS) {
+            lastCookieFlushElapsedMs = now
+            profileManager.flushCookies(profileKey)
+        }
+    }
+
+    private fun cancelPendingSnapshotSave(view: WebView?) {
+        pendingSnapshotSaveRunnable?.let { runnable ->
+            view?.removeCallbacks(runnable)
+        }
+        pendingSnapshotSaveRunnable = null
+    }
+
+    /**
+     * 페이지 탐색 중에는 가벼운 메타데이터만 즉시 갱신하고,
+     * 무거운 WebView.saveState(Bundle)은 1200ms 디바운스로 합쳐 스크롤 시작 직후 순간 멈춤을 방지합니다.
+     */
+    private fun scheduleDebouncedNavigationSnapshot(view: WebView?) {
+        persistActiveNavigationState(includeWebViewSnapshot = false, asyncBlobWrite = true)
+        val targetView = view ?: return
+        cancelPendingSnapshotSave(targetView)
+        val snapshotTask = Runnable {
+            pendingSnapshotSaveRunnable = null
+            if (!targetView.isAttachedToWindow || activeWebView !== targetView) return@Runnable
+            persistActiveNavigationState(includeWebViewSnapshot = true, asyncBlobWrite = true)
+        }
+        pendingSnapshotSaveRunnable = snapshotTask
+        targetView.postDelayed(snapshotTask, SNAPSHOT_DEBOUNCE_MS)
     }
 
     private fun persistActiveNavigationState(
@@ -405,6 +457,8 @@ class WebProfileActivity : FragmentActivity() {
     @Composable
     private fun WebProfileWindowContent(
         profile: WebProfile,
+        preloadedState: WebNavigationState?,
+        preloadedBundle: Bundle?,
         navigationStateStore: WebNavigationStateStore,
         adBlockManager: AdBlockManager,
         isMultiProfileSupported: Boolean,
@@ -412,12 +466,10 @@ class WebProfileActivity : FragmentActivity() {
         onPinShortcut: () -> Unit,
         onClose: () -> Unit
     ) {
-        val restoredState = remember(profile.profileKey) {
-            navigationStateStore.loadState(profile.profileKey)
+        val initialUrl = remember(profile.profileKey, profile.url, preloadedState) {
+            preloadedState?.lastUrl?.takeIf { isAllowedWebUrl(it) } ?: profile.url
         }
-        val initialUrl = remember(profile.profileKey, profile.url, restoredState) {
-            restoredState?.lastUrl?.takeIf { isAllowedWebUrl(it) } ?: profile.url
-        }
+        var consumedPreloadedSnapshot by remember(profile.profileKey) { mutableStateOf(false) }
 
         val adBlockState by adBlockManager.state.collectAsStateWithLifecycle()
         var webViewRef by remember { mutableStateOf<WebView?>(null) }
@@ -465,11 +517,18 @@ class WebProfileActivity : FragmentActivity() {
         }
 
         val currentHost = remember(currentUrl) { AdBlockFilterParser.extractHost(currentUrl) }
+        val displayHost = remember(currentUrl, profile.displayName) {
+            currentHost?.ifBlank { null }
+                ?: Uri.parse(currentUrl).host.orEmpty().removePrefix("www.").ifBlank { profile.displayName }
+        }
         val isSiteAllowlisted = remember(currentHost, adBlockState.allowlistedHosts) {
             currentHost != null && AdBlockRuleMatcher.matchesDomainOrParent(
                 currentHost,
                 adBlockState.allowlistedHosts
             )
+        }
+        LaunchedEffect(currentUrl, isSiteAllowlisted) {
+            isCurrentPageAllowlistedForAdBlock = isSiteAllowlisted
         }
         val isAdBlockActiveOnSite = adBlockState.enabled && !isSiteAllowlisted
         val loadProgressState = remember { mutableFloatStateOf(0f) }
@@ -501,6 +560,24 @@ class WebProfileActivity : FragmentActivity() {
             showAdBlockSheet ||
             !isMultiProfileSupported
 
+        // Zero-Relayout GPU 바 전환: WebView 크기는 고정한 채 단일 스프링 애니메이션으로 상·하단 바만 이동
+        val topBarHeightDp = if (isEditingAddress) 50.dp else 46.dp
+        val bottomBarHeightDp = 44.dp
+        val topBarHeightPx = with(density) { topBarHeightDp.toPx() }
+        val bottomBarHeightPx = with(density) { bottomBarHeightDp.toPx() }
+        val topHideProgressState = animateFloatAsState(
+            targetValue = if (effectiveBarsVisible) 0f else 1f,
+            animationSpec = spring(dampingRatio = 0.88f, stiffness = 460f),
+            label = "topBarHideProgress"
+        )
+        val bottomHideProgressState = animateFloatAsState(
+            targetValue = if (effectiveBarsVisible && !isEditingAddress) 0f else 1f,
+            animationSpec = spring(dampingRatio = 0.88f, stiffness = 460f),
+            label = "bottomBarHideProgress"
+        )
+        val isTopBarMounted by remember { derivedStateOf { topHideProgressState.value < 0.99f } }
+        val isBottomBarMounted by remember { derivedStateOf { bottomHideProgressState.value < 0.99f } }
+
         val submitAddress: () -> Unit = {
             val resolved = WebUrlResolver.resolveInput(addressField.text)
             if (resolved != null) {
@@ -512,6 +589,7 @@ class WebProfileActivity : FragmentActivity() {
                 forceShowBars()
                 currentUrl = resolved
                 latestVisitedUrl = resolved
+                updateAdBlockPageContext(resolved)
                 latestScrollX = 0
                 latestScrollY = 0
                 webViewRef?.loadUrl(resolved)
@@ -530,7 +608,7 @@ class WebProfileActivity : FragmentActivity() {
             forceShowBars()
             currentUrl = profile.url
             latestVisitedUrl = profile.url
-            currentPageUrlForAdBlock = profile.url
+            updateAdBlockPageContext(profile.url)
             latestScrollX = 0
             latestScrollY = 0
             webViewRef?.loadUrl(profile.url)
@@ -595,7 +673,7 @@ class WebProfileActivity : FragmentActivity() {
                 .fillMaxSize()
                 .imePadding()
         ) {
-            // 상태바 안전 영역 (상단 바가 접혀도 상태바 아이콘과 웹페이지 경계를 깔끔하게 유지)
+            // 상태바 안전 영역 (상단 바가 숨겨져도 상태바 아이콘과 웹페이지 경계를 깔끔하게 유지)
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -603,246 +681,49 @@ class WebProfileActivity : FragmentActivity() {
                     .statusBarsPadding()
             )
 
-            // Safari 스타일 슬림 프로스트 상단 바 (아래로 스크롤 시 부드럽게 접히고 위로 스크롤 시 펼쳐짐)
-            AnimatedVisibility(
-                visible = effectiveBarsVisible,
-                enter = expandVertically(
-                    animationSpec = tween(220),
-                    expandFrom = Alignment.Top
-                ) + fadeIn(animationSpec = tween(180)),
-                exit = shrinkVertically(
-                    animationSpec = tween(200),
-                    shrinkTowards = Alignment.Top
-                ) + fadeOut(animationSpec = tween(150))
-            ) {
-                Column(
+            if (!isMultiProfileSupported) {
+                Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .background(AppTheme.colors.edgeFadeColor.copy(alpha = 0.94f))
+                        .background(AppTheme.colors.dangerTint)
+                        .padding(horizontal = 14.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    if (isEditingAddress) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(50.dp)
-                                .padding(start = 12.dp, end = 6.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Row(
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .height(38.dp)
-                                    .frostedGlass(
-                                        shape = CircleShape,
-                                        containerColor = AppTheme.colors.glassSurfaceElevated,
-                                        borderWidth = 0.65.dp
-                                    )
-                                    .padding(start = 12.dp, end = 4.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.Search,
-                                    contentDescription = "주소 또는 검색",
-                                    tint = AppTheme.colors.textTertiary,
-                                    modifier = Modifier.size(17.dp)
-                                )
-                                Spacer(modifier = Modifier.width(8.dp))
-                                BasicTextField(
-                                    value = addressField,
-                                    onValueChange = { addressField = it },
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .focusRequester(addressFocusRequester),
-                                    singleLine = true,
-                                    textStyle = MaterialTheme.typography.bodyLarge.copy(
-                                        color = AppTheme.colors.textPrimary
-                                    ),
-                                    cursorBrush = SolidColor(AppTheme.colors.accent),
-                                    keyboardOptions = KeyboardOptions(
-                                        keyboardType = KeyboardType.Uri,
-                                        imeAction = ImeAction.Go
-                                    ),
-                                    keyboardActions = KeyboardActions(
-                                        onGo = { submitAddress() },
-                                        onSearch = { submitAddress() },
-                                        onDone = { submitAddress() }
-                                    ),
-                                    decorationBox = { innerTextField ->
-                                        Box(contentAlignment = Alignment.CenterStart) {
-                                            if (addressField.text.isEmpty()) {
-                                                Text(
-                                                    text = "주소 입력 또는 검색",
-                                                    style = MaterialTheme.typography.bodyLarge,
-                                                    color = AppTheme.colors.textTertiary,
-                                                    maxLines = 1,
-                                                    overflow = TextOverflow.Ellipsis
-                                                )
-                                            }
-                                            innerTextField()
-                                        }
-                                    }
-                                )
-                                if (addressField.text.isNotEmpty()) {
-                                    IconButton(
-                                        onClick = { addressField = TextFieldValue("") },
-                                        modifier = Modifier.size(30.dp)
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.Rounded.Close,
-                                            contentDescription = "입력 지우기",
-                                            tint = AppTheme.colors.textTertiary,
-                                            modifier = Modifier.size(16.dp)
-                                        )
-                                    }
-                                }
-                            }
-
-                            Spacer(modifier = Modifier.width(4.dp))
-                            TextButton(
-                                onClick = {
-                                    isEditingAddress = false
-                                    keyboardController?.hide()
-                                },
-                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
-                            ) {
-                                Text(
-                                    text = "취소",
-                                    style = MaterialTheme.typography.labelLarge,
-                                    color = AppTheme.colors.accent
-                                )
-                            }
-                        }
-                    } else {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(46.dp)
-                                .padding(start = 12.dp, end = 6.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            // 슬림 프로스트 글래스 알약 주소 캡슐 (하단 플로팅 알약 바와 디자인 통일)
-                            Row(
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .height(34.dp)
-                                    .frostedGlass(
-                                        shape = CircleShape,
-                                        containerColor = AppTheme.colors.glassSurfaceElevated,
-                                        borderWidth = 0.65.dp
-                                    )
-                                    .clickable { isEditingAddress = true }
-                                    .padding(horizontal = 12.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(7.dp)
-                                        .clip(CircleShape)
-                                        .background(Color(profile.accentColorHex))
-                                )
-                                Spacer(modifier = Modifier.width(8.dp))
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(
-                                        text = Uri.parse(currentUrl).host.orEmpty().removePrefix("www.")
-                                            .ifBlank { profile.displayName },
-                                        style = MaterialTheme.typography.labelMedium,
-                                        color = AppTheme.colors.textPrimary,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                }
-                                Spacer(modifier = Modifier.width(6.dp))
-                                Icon(
-                                    imageVector = Icons.Rounded.Search,
-                                    contentDescription = "주소 입력 또는 검색",
-                                    tint = AppTheme.colors.textTertiary,
-                                    modifier = Modifier.size(15.dp)
-                                )
-                            }
-
-                            Spacer(modifier = Modifier.width(4.dp))
-
-                            IconButton(
-                                onClick = { showAdBlockSheet = true },
-                                modifier = Modifier.size(34.dp)
-                            ) {
-                                Icon(
-                                    imageVector = if (isAdBlockActiveOnSite) {
-                                        Icons.Rounded.GppGood
-                                    } else {
-                                        Icons.Rounded.GppMaybe
-                                    },
-                                    contentDescription = "광고 차단 설정",
-                                    tint = if (isAdBlockActiveOnSite) {
-                                        AppTheme.colors.accent
-                                    } else {
-                                        AppTheme.colors.textTertiary
-                                    },
-                                    modifier = Modifier.size(19.dp)
-                                )
-                            }
-
-                            IconButton(
-                                onClick = { webViewRef?.reload() },
-                                modifier = Modifier.size(34.dp)
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.Refresh,
-                                    contentDescription = "새로고침",
-                                    tint = AppTheme.colors.textSecondary,
-                                    modifier = Modifier.size(19.dp)
-                                )
-                            }
-
-                            IconButton(
-                                onClick = onClose,
-                                modifier = Modifier.size(34.dp)
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.Close,
-                                    contentDescription = "닫기",
-                                    tint = AppTheme.colors.textSecondary,
-                                    modifier = Modifier.size(19.dp)
-                                )
-                            }
-                        }
-                    }
-
-                    if (!isMultiProfileSupported) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .background(AppTheme.colors.dangerTint)
-                                .padding(horizontal = 14.dp, vertical = 6.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Text(
-                                text = "WebView가 MULTI_PROFILE을 지원하지 않아 세션이 공유될 수 있어요.",
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = AppTheme.colors.danger
-                            )
-                        }
-                    }
+                    Text(
+                        text = "WebView가 MULTI_PROFILE을 지원하지 않아 세션이 공유될 수 있어요.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = AppTheme.colors.danger
+                    )
                 }
             }
 
-            WebLoadingProgressBar(
-                isLoading = { isLoadingState.value },
-                progress = { loadProgressState.floatValue },
-                showIdleDivider = effectiveBarsVisible
-            )
-
+            // 고정 크기 본문 영역: WebView는 리사이즈(Reflow) 없이 GPU translationY로만 이동
             Box(
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxWidth()
+                    .clipToBounds()
             ) {
             androidx.compose.runtime.key(webViewRecreationKey) {
             AndroidView(
-                modifier = Modifier.fillMaxSize(),
+                modifier = Modifier
+                    .fillMaxSize()
+                    .graphicsLayer {
+                        translationY = (1f - topHideProgressState.value) * topBarHeightPx
+                    },
                 factory = { ctx ->
-                    val factoryRestoredState = navigationStateStore.loadState(profile.profileKey)
-                    val factoryStateBundle = navigationStateStore.loadWebViewStateBundle(profile.profileKey)
+                    val usePreloaded = !consumedPreloadedSnapshot && webViewRecreationKey == 0
+                    val factoryRestoredState = if (usePreloaded) {
+                        preloadedState
+                    } else {
+                        navigationStateStore.loadState(profile.profileKey)
+                    }
+                    val factoryStateBundle = if (usePreloaded) {
+                        preloadedBundle
+                    } else {
+                        navigationStateStore.loadWebViewStateBundle(profile.profileKey)
+                    }
+                    consumedPreloadedSnapshot = true
                     val factoryInitialUrl = factoryRestoredState?.lastUrl
                         ?.takeIf { isAllowedWebUrl(it) }
                         ?: profile.url
@@ -860,7 +741,7 @@ class WebProfileActivity : FragmentActivity() {
                     isAwaitingInitialScrollRestore = pendingRestoreScroll != null
                     currentUrl = factoryInitialUrl
                     latestVisitedUrl = factoryInitialUrl
-                    currentPageUrlForAdBlock = factoryInitialUrl
+                    updateAdBlockPageContext(factoryInitialUrl)
                     latestScrollX = factoryRestoredState?.scrollX ?: 0
                     latestScrollY = factoryRestoredState?.scrollY ?: 0
 
@@ -988,9 +869,9 @@ class WebProfileActivity : FragmentActivity() {
                                 request: WebResourceRequest?
                             ): WebResourceResponse? {
                                 val reqUrl = request?.url?.toString() ?: return null
-                                if (adBlockManager.shouldBlock(
+                                if (adBlockManager.shouldBlockFast(
                                         requestUrl = reqUrl,
-                                        pageUrl = currentPageUrlForAdBlock,
+                                        isPageAllowlisted = isCurrentPageAllowlistedForAdBlock,
                                         isMainFrame = request.isForMainFrame
                                     )
                                 ) {
@@ -1062,7 +943,7 @@ class WebProfileActivity : FragmentActivity() {
                                 if (!url.isNullOrBlank() && isAllowedWebUrl(url)) {
                                     currentUrl = url
                                     latestVisitedUrl = url
-                                    currentPageUrlForAdBlock = url
+                                    updateAdBlockPageContext(url)
                                 }
                                 canGoBack = hasEffectiveBackHistory(view)
                                 canGoForward = hasEffectiveForwardHistory(view)
@@ -1101,12 +982,9 @@ class WebProfileActivity : FragmentActivity() {
                                 if (!url.isNullOrBlank() && isAllowedWebUrl(url)) {
                                     currentUrl = url
                                     latestVisitedUrl = url
-                                    currentPageUrlForAdBlock = url
+                                    updateAdBlockPageContext(url)
                                     if (!isAwaitingInitialScrollRestore && !isRestoringInitialSession) {
-                                        persistActiveNavigationState(
-                                            includeWebViewSnapshot = true,
-                                            asyncBlobWrite = true
-                                        )
+                                        scheduleDebouncedNavigationSnapshot(view)
                                     }
                                 }
                                 canGoBack = hasEffectiveBackHistory(view)
@@ -1126,11 +1004,11 @@ class WebProfileActivity : FragmentActivity() {
                                 if (!url.isNullOrBlank() && isAllowedWebUrl(url)) {
                                     currentUrl = url
                                     latestVisitedUrl = url
-                                    currentPageUrlForAdBlock = url
+                                    updateAdBlockPageContext(url)
                                 }
                                 canGoBack = hasEffectiveBackHistory(view)
                                 canGoForward = hasEffectiveForwardHistory(view)
-                                profileManager.flushCookies(profile.profileKey)
+                                flushCookiesThrottled(profile.profileKey, force = false)
 
                                 val activeUrl = url?.takeIf { isAllowedWebUrl(it) } ?: currentPageUrlForAdBlock
                                 if (activeUrl != null && activeUrl != lastInjectedCosmeticUrl) {
@@ -1143,10 +1021,7 @@ class WebProfileActivity : FragmentActivity() {
                                 if (view != null && pendingRestoreScroll != null) {
                                     applyPendingScrollRestore(view, finalPass = true)
                                 } else {
-                                    persistActiveNavigationState(
-                                        includeWebViewSnapshot = true,
-                                        asyncBlobWrite = true
-                                    )
+                                    scheduleDebouncedNavigationSnapshot(view)
                                 }
                             }
                         }
@@ -1415,7 +1290,7 @@ class WebProfileActivity : FragmentActivity() {
                                     restoredNatively = true
                                     currentUrl = restoredCurrentUrl
                                     latestVisitedUrl = restoredCurrentUrl
-                                    currentPageUrlForAdBlock = restoredCurrentUrl
+                                    updateAdBlockPageContext(restoredCurrentUrl)
 
                                     val (nativeUrls, nativeIndex) = extractNativeHistory(restoredList)
                                     if (factoryRestoredState != null && factoryRestoredState.historyUrls.isNotEmpty()) {
@@ -1457,7 +1332,9 @@ class WebProfileActivity : FragmentActivity() {
                     dismissPopupOverlay()
                     pendingScrollSaveRunnable?.let { view.removeCallbacks(it) }
                     pendingScrollSaveRunnable = null
+                    cancelPendingSnapshotSave(view)
                     persistActiveNavigationState(includeWebViewSnapshot = true, asyncBlobWrite = false)
+                    activeProfileKey?.let { flushCookiesThrottled(it, force = true) }
                     if (activeWebView === view) {
                         activeWebView = null
                     }
@@ -1466,143 +1343,84 @@ class WebProfileActivity : FragmentActivity() {
                 }
             )
             }
-            // 상단 바가 보일 때 웹뷰 상단 경계를 부드럽게 이어주는 미세 페이드
-            val edgeColor = AppTheme.colors.edgeFadeColor
-            androidx.compose.animation.AnimatedVisibility(
-                visible = effectiveBarsVisible,
-                enter = fadeIn(animationSpec = tween(180)),
-                exit = fadeOut(animationSpec = tween(140)),
-                modifier = Modifier.align(Alignment.TopCenter)
-            ) {
-                Box(
+
+            // 분리된 슬림 프로스트 상단 바 (GPU translationY/alpha 전환 · 숨김 완료 시 터치 미점유)
+            if (isTopBarMounted) {
+                WebChromeTopBar(
                     modifier = Modifier
-                        .fillMaxWidth()
-                        .height(8.dp)
-                        .background(
-                            Brush.verticalGradient(
-                                colors = listOf(edgeColor.copy(alpha = 0.28f), Color.Transparent)
-                            )
-                        )
+                        .align(Alignment.TopCenter)
+                        .graphicsLayer {
+                            val p = topHideProgressState.value
+                            translationY = -p * topBarHeightPx
+                            alpha = (1f - p * 1.15f).coerceIn(0f, 1f)
+                        },
+                    isEditingAddress = isEditingAddress,
+                    addressField = addressField,
+                    onAddressFieldChange = { addressField = it },
+                    addressFocusRequester = addressFocusRequester,
+                    onSubmitAddress = submitAddress,
+                    onCancelAddressEdit = {
+                        isEditingAddress = false
+                        keyboardController?.hide()
+                    },
+                    onStartAddressEdit = { isEditingAddress = true },
+                    accentColorHex = profile.accentColorHex,
+                    displayHost = displayHost,
+                    isAdBlockActiveOnSite = isAdBlockActiveOnSite,
+                    onOpenAdBlockSheet = { showAdBlockSheet = true },
+                    onReload = { webViewRef?.reload() },
+                    onClose = onClose
                 )
             }
 
-            // 하단 바가 보일 때 웹뷰 하단 경계를 부드럽게 이어주는 미세 페이드
-            androidx.compose.animation.AnimatedVisibility(
-                visible = effectiveBarsVisible && !isEditingAddress,
-                enter = fadeIn(animationSpec = tween(180)),
-                exit = fadeOut(animationSpec = tween(140)),
-                modifier = Modifier.align(Alignment.BottomCenter)
-            ) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(8.dp)
-                        .background(
-                            Brush.verticalGradient(
-                                colors = listOf(Color.Transparent, edgeColor.copy(alpha = 0.28f))
-                            )
-                        )
-                )
-            }
-            }
-
-            // 상단 바와 대칭되는 슬림 프로스트 하단 탐색 바 (스크롤 다운 시 부드럽게 접힘 · 뒤로/앞으로 우측 배치)
-            AnimatedVisibility(
-                visible = effectiveBarsVisible && !isEditingAddress,
-                enter = expandVertically(
-                    animationSpec = tween(220),
-                    expandFrom = Alignment.Bottom
-                ) + fadeIn(animationSpec = tween(180)),
-                exit = shrinkVertically(
-                    animationSpec = tween(200),
-                    shrinkTowards = Alignment.Bottom
-                ) + fadeOut(animationSpec = tween(150))
-            ) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .background(AppTheme.colors.edgeFadeColor.copy(alpha = 0.94f))
-                ) {
-                    TossHairlineDivider()
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(44.dp)
-                            .padding(horizontal = 8.dp),
-                        horizontalArrangement = Arrangement.SpaceEvenly,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        IconButton(
-                            onClick = navigateToProfileHome,
-                            modifier = Modifier.size(38.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.Home,
-                                contentDescription = "프로필 홈으로 이동",
-                                tint = AppTheme.colors.textPrimary,
-                                modifier = Modifier.size(21.dp)
-                            )
-                        }
-                        IconButton(
-                            onClick = {
-                                desktopMode = !desktopMode
-                                webViewRef?.let { wv ->
-                                    applyUserAgent(wv, desktopMode)
-                                    wv.reload()
-                                }
-                            },
-                            modifier = Modifier.size(38.dp)
-                        ) {
-                            Icon(
-                                imageVector = if (desktopMode) Icons.Rounded.Computer else Icons.Rounded.PhoneAndroid,
-                                contentDescription = if (desktopMode) "데스크톱 모드" else "모바일 모드",
-                                tint = if (desktopMode) AppTheme.colors.accent else AppTheme.colors.textSecondary,
-                                modifier = Modifier.size(19.dp)
-                            )
-                        }
-                        IconButton(
-                            onClick = { showMoreToolsSheet = true },
-                            modifier = Modifier.size(38.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.MoreHoriz,
-                                contentDescription = "더보기",
-                                tint = AppTheme.colors.textSecondary,
-                                modifier = Modifier.size(20.dp)
-                            )
-                        }
-                        IconButton(
-                            onClick = {
-                                forceShowBars()
-                                navigateBackSkippingInterstitial(webViewRef)
-                            },
-                            enabled = canGoBack,
-                            modifier = Modifier.size(38.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
-                                contentDescription = "뒤로",
-                                tint = if (canGoBack) AppTheme.colors.textPrimary else AppTheme.colors.textTertiary.copy(alpha = 0.4f),
-                                modifier = Modifier.size(20.dp)
-                            )
-                        }
-                        IconButton(
-                            onClick = {
-                                forceShowBars()
-                                navigateForward(webViewRef)
-                            },
-                            enabled = canGoForward,
-                            modifier = Modifier.size(38.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.AutoMirrored.Rounded.ArrowForward,
-                                contentDescription = "앞으로",
-                                tint = if (canGoForward) AppTheme.colors.textPrimary else AppTheme.colors.textTertiary.copy(alpha = 0.4f),
-                                modifier = Modifier.size(20.dp)
-                            )
-                        }
+            // 로딩 진행 바 (상단 바 하단 경계를 따라 GPU 이동)
+            Box(
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .fillMaxWidth()
+                    .graphicsLayer {
+                        translationY = (1f - topHideProgressState.value) * topBarHeightPx
                     }
-                }
+            ) {
+                WebLoadingProgressBar(
+                    isLoading = { isLoadingState.value },
+                    progress = { loadProgressState.floatValue },
+                    showIdleDivider = effectiveBarsVisible
+                )
+            }
+
+            // 분리된 대칭 슬림 프로스트 하단 탐색 바 (GPU translationY/alpha 전환 · 뒤로/앞으로 우측 배치)
+            if (isBottomBarMounted) {
+                WebChromeBottomBar(
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .graphicsLayer {
+                            val p = bottomHideProgressState.value
+                            translationY = p * bottomBarHeightPx
+                            alpha = (1f - p * 1.15f).coerceIn(0f, 1f)
+                        },
+                    canGoBack = canGoBack,
+                    canGoForward = canGoForward,
+                    desktopMode = desktopMode,
+                    onHome = navigateToProfileHome,
+                    onToggleDesktopMode = {
+                        desktopMode = !desktopMode
+                        webViewRef?.let { wv ->
+                            applyUserAgent(wv, desktopMode)
+                            wv.reload()
+                        }
+                    },
+                    onOpenMore = { showMoreToolsSheet = true },
+                    onBack = {
+                        forceShowBars()
+                        navigateBackSkippingInterstitial(webViewRef)
+                    },
+                    onForward = {
+                        forceShowBars()
+                        navigateForward(webViewRef)
+                    }
+                )
+            }
             }
 
             // 하단 시스템 네비게이션 바 안전 영역 (상단 상태바 안전 영역과 대칭)
@@ -1904,6 +1722,7 @@ class WebProfileActivity : FragmentActivity() {
                                 checked = !isSiteAllowlisted,
                                 onCheckedChange = { enableForSite ->
                                     adBlockManager.setSiteAllowlisted(currentHost, allowlisted = !enableForSite)
+                                    isCurrentPageAllowlistedForAdBlock = !enableForSite
                                     resetBlockedAdsCount()
                                     webViewRef?.reload()
                                     val msg = if (enableForSite) {
@@ -1963,6 +1782,299 @@ class WebProfileActivity : FragmentActivity() {
                     }
 
                     Spacer(modifier = Modifier.height(6.dp))
+                }
+            }
+        }
+    }
+
+    @Composable
+    private fun WebChromeTopBar(
+        modifier: Modifier = Modifier,
+        isEditingAddress: Boolean,
+        addressField: TextFieldValue,
+        onAddressFieldChange: (TextFieldValue) -> Unit,
+        addressFocusRequester: FocusRequester,
+        onSubmitAddress: () -> Unit,
+        onCancelAddressEdit: () -> Unit,
+        onStartAddressEdit: () -> Unit,
+        accentColorHex: Long,
+        displayHost: String,
+        isAdBlockActiveOnSite: Boolean,
+        onOpenAdBlockSheet: () -> Unit,
+        onReload: () -> Unit,
+        onClose: () -> Unit
+    ) {
+        Column(
+            modifier = modifier
+                .fillMaxWidth()
+                .background(AppTheme.colors.edgeFadeColor.copy(alpha = 0.94f))
+        ) {
+            if (isEditingAddress) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(50.dp)
+                        .padding(start = 12.dp, end = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(38.dp)
+                            .frostedGlass(
+                                shape = CircleShape,
+                                containerColor = AppTheme.colors.glassSurfaceElevated,
+                                borderWidth = 0.65.dp
+                            )
+                            .padding(start = 12.dp, end = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Search,
+                            contentDescription = "주소 또는 검색",
+                            tint = AppTheme.colors.textTertiary,
+                            modifier = Modifier.size(17.dp)
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        BasicTextField(
+                            value = addressField,
+                            onValueChange = onAddressFieldChange,
+                            modifier = Modifier
+                                .weight(1f)
+                                .focusRequester(addressFocusRequester),
+                            singleLine = true,
+                            textStyle = MaterialTheme.typography.bodyLarge.copy(
+                                color = AppTheme.colors.textPrimary
+                            ),
+                            cursorBrush = SolidColor(AppTheme.colors.accent),
+                            keyboardOptions = KeyboardOptions(
+                                keyboardType = KeyboardType.Uri,
+                                imeAction = ImeAction.Go
+                            ),
+                            keyboardActions = KeyboardActions(
+                                onGo = { onSubmitAddress() },
+                                onSearch = { onSubmitAddress() },
+                                onDone = { onSubmitAddress() }
+                            ),
+                            decorationBox = { innerTextField ->
+                                Box(contentAlignment = Alignment.CenterStart) {
+                                    if (addressField.text.isEmpty()) {
+                                        Text(
+                                            text = "주소 입력 또는 검색",
+                                            style = MaterialTheme.typography.bodyLarge,
+                                            color = AppTheme.colors.textTertiary,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                    innerTextField()
+                                }
+                            }
+                        )
+                        if (addressField.text.isNotEmpty()) {
+                            IconButton(
+                                onClick = { onAddressFieldChange(TextFieldValue("")) },
+                                modifier = Modifier.size(30.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Close,
+                                    contentDescription = "입력 지우기",
+                                    tint = AppTheme.colors.textTertiary,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            }
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.width(4.dp))
+                    TextButton(
+                        onClick = onCancelAddressEdit,
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
+                    ) {
+                        Text(
+                            text = "취소",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = AppTheme.colors.accent
+                        )
+                    }
+                }
+            } else {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(46.dp)
+                        .padding(start = 12.dp, end = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(34.dp)
+                            .frostedGlass(
+                                shape = CircleShape,
+                                containerColor = AppTheme.colors.glassSurfaceElevated,
+                                borderWidth = 0.65.dp
+                            )
+                            .clickable(onClick = onStartAddressEdit)
+                            .padding(horizontal = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(7.dp)
+                                .clip(CircleShape)
+                                .background(Color(accentColorHex))
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = displayHost,
+                            style = MaterialTheme.typography.labelMedium,
+                            color = AppTheme.colors.textPrimary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Icon(
+                            imageVector = Icons.Rounded.Search,
+                            contentDescription = "주소 입력 또는 검색",
+                            tint = AppTheme.colors.textTertiary,
+                            modifier = Modifier.size(15.dp)
+                        )
+                    }
+
+                    Spacer(modifier = Modifier.width(4.dp))
+
+                    IconButton(
+                        onClick = onOpenAdBlockSheet,
+                        modifier = Modifier.size(34.dp)
+                    ) {
+                        Icon(
+                            imageVector = if (isAdBlockActiveOnSite) {
+                                Icons.Rounded.GppGood
+                            } else {
+                                Icons.Rounded.GppMaybe
+                            },
+                            contentDescription = "광고 차단 설정",
+                            tint = if (isAdBlockActiveOnSite) {
+                                AppTheme.colors.accent
+                            } else {
+                                AppTheme.colors.textTertiary
+                            },
+                            modifier = Modifier.size(19.dp)
+                        )
+                    }
+
+                    IconButton(
+                        onClick = onReload,
+                        modifier = Modifier.size(34.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Refresh,
+                            contentDescription = "새로고침",
+                            tint = AppTheme.colors.textSecondary,
+                            modifier = Modifier.size(19.dp)
+                        )
+                    }
+
+                    IconButton(
+                        onClick = onClose,
+                        modifier = Modifier.size(34.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Close,
+                            contentDescription = "닫기",
+                            tint = AppTheme.colors.textSecondary,
+                            modifier = Modifier.size(19.dp)
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    @Composable
+    private fun WebChromeBottomBar(
+        modifier: Modifier = Modifier,
+        canGoBack: Boolean,
+        canGoForward: Boolean,
+        desktopMode: Boolean,
+        onHome: () -> Unit,
+        onToggleDesktopMode: () -> Unit,
+        onOpenMore: () -> Unit,
+        onBack: () -> Unit,
+        onForward: () -> Unit
+    ) {
+        Column(
+            modifier = modifier
+                .fillMaxWidth()
+                .background(AppTheme.colors.edgeFadeColor.copy(alpha = 0.94f))
+        ) {
+            TossHairlineDivider()
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(44.dp)
+                    .padding(horizontal = 8.dp),
+                horizontalArrangement = Arrangement.SpaceEvenly,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                IconButton(
+                    onClick = onHome,
+                    modifier = Modifier.size(38.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Home,
+                        contentDescription = "프로필 홈으로 이동",
+                        tint = AppTheme.colors.textPrimary,
+                        modifier = Modifier.size(21.dp)
+                    )
+                }
+                IconButton(
+                    onClick = onToggleDesktopMode,
+                    modifier = Modifier.size(38.dp)
+                ) {
+                    Icon(
+                        imageVector = if (desktopMode) Icons.Rounded.Computer else Icons.Rounded.PhoneAndroid,
+                        contentDescription = if (desktopMode) "데스크톱 모드" else "모바일 모드",
+                        tint = if (desktopMode) AppTheme.colors.accent else AppTheme.colors.textSecondary,
+                        modifier = Modifier.size(19.dp)
+                    )
+                }
+                IconButton(
+                    onClick = onOpenMore,
+                    modifier = Modifier.size(38.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.MoreHoriz,
+                        contentDescription = "더보기",
+                        tint = AppTheme.colors.textSecondary,
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
+                IconButton(
+                    onClick = onBack,
+                    enabled = canGoBack,
+                    modifier = Modifier.size(38.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
+                        contentDescription = "뒤로",
+                        tint = if (canGoBack) AppTheme.colors.textPrimary else AppTheme.colors.textTertiary.copy(alpha = 0.4f),
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
+                IconButton(
+                    onClick = onForward,
+                    enabled = canGoForward,
+                    modifier = Modifier.size(38.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Rounded.ArrowForward,
+                        contentDescription = "앞으로",
+                        tint = if (canGoForward) AppTheme.colors.textPrimary else AppTheme.colors.textTertiary.copy(alpha = 0.4f),
+                        modifier = Modifier.size(20.dp)
+                    )
                 }
             }
         }
@@ -2115,6 +2227,8 @@ class WebProfileActivity : FragmentActivity() {
     private fun configureChromeWebSettings(webView: WebView, desktopMode: Boolean) {
         webView.setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_IMPORTANT, true)
         webView.overScrollMode = View.OVER_SCROLL_IF_CONTENT_SCROLLS
+        webView.scrollBarStyle = View.SCROLLBARS_INSIDE_OVERLAY
+        webView.isVerticalScrollBarEnabled = true
         webView.settings.apply {
             javaScriptEnabled = true
             domStorageEnabled = true
@@ -2183,6 +2297,8 @@ class WebProfileActivity : FragmentActivity() {
     companion object {
         const val ACTION_OPEN_WEB_PROFILE = "com.multiclone.app.ACTION_OPEN_WEB_PROFILE"
         const val EXTRA_PROFILE_KEY = "extra_profile_key"
+        private const val SNAPSHOT_DEBOUNCE_MS = 1200L
+        private const val COOKIE_FLUSH_THROTTLE_MS = 5000L
 
         @Volatile
         private var cachedMobileChromeUserAgent: String? = null

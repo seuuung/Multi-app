@@ -18,6 +18,7 @@ import java.io.InputStreamReader
 import java.io.StringReader
 import java.net.HttpURLConnection
 import java.net.URL
+import java.util.concurrent.ConcurrentHashMap
 import org.json.JSONObject
 
 data class AdBlockUiState(
@@ -55,6 +56,7 @@ class AdBlockManager(private val context: Context) {
     private val builtInRules: ParsedFilterRules = loadBuiltInAssetRules()
     private val prebuiltGenericCosmeticScript: String =
         buildCosmeticInjectionScript(builtInRules.genericCosmeticSelectors.toList())
+    private val siteCosmeticScriptCache = ConcurrentHashMap<String, String>()
 
     @Volatile
     private var matcher: AdBlockRuleMatcher = AdBlockRuleMatcher(
@@ -126,6 +128,23 @@ class AdBlockManager(private val context: Context) {
         )
     }
 
+    /**
+     * 페이지 URL 변경 시 예외 허용 여부를 미리 계산해 둔 호출자용 고속 판정 메서드입니다.
+     */
+    fun shouldBlockFast(
+        requestUrl: String,
+        isPageAllowlisted: Boolean,
+        isMainFrame: Boolean
+    ): Boolean {
+        if (!_state.value.enabled) return false
+        return matcher.shouldBlockRequestFast(
+            requestUrl = requestUrl,
+            isPageAllowlisted = isPageAllowlisted,
+            isMainFrame = isMainFrame,
+            enabled = true
+        )
+    }
+
     fun shouldBlockNavigation(targetUrl: String, pageUrl: String?): Boolean {
         val currentState = _state.value
         return matcher.shouldBlockNavigation(
@@ -193,13 +212,19 @@ class AdBlockManager(private val context: Context) {
         if (siteSelectors.isEmpty()) {
             return prebuiltGenericCosmeticScript
         }
+        siteCosmeticScriptCache[pageHost]?.let { return it }
         val combined = ArrayList<String>(
             currentMatcher.genericCosmeticSelectors.size + siteSelectors.size
         ).apply {
             addAll(currentMatcher.genericCosmeticSelectors)
             addAll(siteSelectors)
         }
-        return buildCosmeticInjectionScript(combined)
+        val built = buildCosmeticInjectionScript(combined)
+        if (siteCosmeticScriptCache.size >= MAX_COSMETIC_SCRIPT_CACHE_SIZE) {
+            siteCosmeticScriptCache.clear()
+        }
+        siteCosmeticScriptCache[pageHost] = built
+        return built
     }
 
     fun createEmptyBlockedResponse(): WebResourceResponse {
@@ -208,8 +233,8 @@ class AdBlockManager(private val context: Context) {
             "utf-8",
             204,
             "No Content",
-            mapOf("Access-Control-Allow-Origin" to "*"),
-            ByteArrayInputStream(ByteArray(0))
+            EMPTY_RESPONSE_HEADERS,
+            ByteArrayInputStream(EMPTY_BODY)
         )
     }
 
@@ -276,6 +301,7 @@ class AdBlockManager(private val context: Context) {
             genericCosmeticSelectors = builtInRules.genericCosmeticSelectors,
             siteCosmeticSelectors = mergedSiteCosmetics
         )
+        siteCosmeticScriptCache.clear()
 
         val now = System.currentTimeMillis()
         prefs.edit().putLong(KEY_LAST_UPDATED_MILLIS, now).apply()
@@ -464,6 +490,7 @@ class AdBlockManager(private val context: Context) {
                     genericCosmeticSelectors = builtInRules.genericCosmeticSelectors,
                     siteCosmeticSelectors = mergedSiteCosmetics
                 )
+                siteCosmeticScriptCache.clear()
                 _state.update {
                     it.copy(
                         remoteRuleCount = remoteBlocked.size,
@@ -519,6 +546,9 @@ class AdBlockManager(private val context: Context) {
         private const val DEFAULT_ASSET_FILE = "adblock_default_domains.txt"
         private const val DEFAULT_COSMETIC_ASSET_FILE = "adblock_default_cosmetic.txt"
         private const val MAX_REMOTE_LIST_BYTES = 15 * 1024 * 1024
+        private const val MAX_COSMETIC_SCRIPT_CACHE_SIZE = 32
+        private val EMPTY_BODY = ByteArray(0)
+        private val EMPTY_RESPONSE_HEADERS = mapOf("Access-Control-Allow-Origin" to "*")
 
         fun buildCosmeticInjectionScript(selectors: List<String>): String {
             val safeCss = selectors
@@ -554,8 +584,11 @@ class AdBlockManager(private val context: Context) {
                         var tag = el.tagName;
                         if (tag !== 'DIV' && tag !== 'A' && tag !== 'SECTION' && tag !== 'ASIDE') return;
                         if (seen) seen.add(el);
+                        if (el.childElementCount > 2) return;
+                        var fc = el.firstChild;
+                        if (fc && fc.nodeType === 3 && fc.nodeValue && fc.nodeValue.trim().length > 0) return;
                         if ((el.textContent || '').trim().length > 0) return;
-                        if (el.querySelector('input,textarea,button,video,img,canvas,svg,iframe')) return;
+                        if (el.childElementCount > 0 && el.querySelector('input,textarea,button,video,img,canvas,svg,iframe')) return;
                         var st = window.getComputedStyle(el);
                         if (!st) return;
                         if (st.position !== 'fixed' && st.position !== 'absolute') return;
@@ -579,31 +612,41 @@ class AdBlockManager(private val context: Context) {
                           inspectEl(list[i], vw, vh);
                         }
                       };
+                      var scheduleIdle = function(fn) {
+                        if (typeof window.requestIdleCallback === 'function') {
+                          window.requestIdleCallback(fn, { timeout: 800 });
+                        } else {
+                          window.setTimeout(fn, 500);
+                        }
+                      };
                       if (document.body) {
-                        sweepList(document.body.children);
+                        scheduleIdle(function() {
+                          if (document.body) sweepList(document.body.children);
+                        });
                       }
                       var pending = [];
-                      var timer = null;
+                      var scheduled = false;
                       var observer = new MutationObserver(function(mutations) {
                         for (var m = 0; m < mutations.length; m++) {
                           var added = mutations[m].addedNodes;
                           for (var j = 0; j < added.length; j++) {
                             var n = added[j];
-                            if (n && n.nodeType === 1 && pending.length < 80) {
+                            if (n && n.nodeType === 1 && n.childElementCount <= 2 && pending.length < 40) {
                               pending.push(n);
                             }
                           }
                         }
-                        if (pending.length === 0 || timer !== null) return;
-                        timer = window.setTimeout(function() {
-                          timer = null;
+                        if (pending.length === 0 || scheduled) return;
+                        scheduled = true;
+                        scheduleIdle(function() {
+                          scheduled = false;
                           var batch = pending;
                           pending = [];
                           sweepList(batch);
-                        }, 300);
+                        });
                       });
-                      if (document.body || document.documentElement) {
-                        observer.observe(document.body || document.documentElement, { childList: true, subtree: true });
+                      if (document.body) {
+                        observer.observe(document.body, { childList: true, subtree: false });
                       }
                     }
                   } catch (e) {}

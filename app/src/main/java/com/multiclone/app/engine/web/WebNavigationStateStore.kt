@@ -250,17 +250,31 @@ class WebNavigationStateStore internal constructor(
         }.getOrNull()
     }
 
+    /**
+     * 백그라운드 I/O 스레드에서 초기 복원용 JSON 상태와 WebView 바이너리 번들을 한 번에 프리로드합니다.
+     */
+    fun loadInitialSnapshot(profileKey: String): Pair<WebNavigationState?, Bundle?> {
+        if (profileKey.isBlank()) return null to null
+        return loadState(profileKey) to loadWebViewStateBundle(profileKey)
+    }
+
     fun saveWebViewStateBundle(
         profileKey: String,
         bundle: Bundle,
         async: Boolean = false
     ): Boolean {
         if (profileKey.isBlank() || blobStorage == null) return false
-        val encoded = WebViewStateBlobCodec.encodeBundle(bundle) ?: return false
+        val entries = WebViewStateBlobCodec.extractBundleEntries(bundle) ?: return false
         return if (async) {
-            saveWebViewStateBytesAsync(profileKey, encoded)
+            val generation = nextBlobGeneration(profileKey)
+            val store = blobStorage
+            blobWriteExecutor.execute {
+                val encoded = WebViewStateBlobCodec.encodeEntries(entries) ?: return@execute
+                writeBlobIfCurrent(store, profileKey, encoded, generation)
+            }
             true
         } else {
+            val encoded = WebViewStateBlobCodec.encodeEntries(entries) ?: return false
             saveWebViewStateBytes(profileKey, encoded)
         }
     }

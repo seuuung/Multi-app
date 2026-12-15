@@ -32,6 +32,11 @@ object WebViewStateBlobCodec {
     private const val TYPE_BOOLEAN: Byte = 5
 
     fun encodeBundle(bundle: Bundle): ByteArray? {
+        val entries = extractBundleEntries(bundle) ?: return null
+        return encodeEntries(entries)
+    }
+
+    internal fun extractBundleEntries(bundle: Bundle): Map<String, Any>? {
         val keys = bundle.keySet()
         if (keys.isNullOrEmpty()) return null
         val entries = LinkedHashMap<String, Any>(keys.size)
@@ -44,7 +49,7 @@ object WebViewStateBlobCodec {
             }
             entries[key] = value
         }
-        return encodeEntries(entries)
+        return if (entries.isEmpty()) null else entries
     }
 
     fun decodeBundle(raw: ByteArray): Bundle? {

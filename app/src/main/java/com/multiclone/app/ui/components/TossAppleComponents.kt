@@ -56,7 +56,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.composed
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.ClipOp
@@ -181,9 +181,11 @@ fun Modifier.glassDropShadow(
     color: Color = AppTheme.colors.glassShadow,
     blurRadius: Dp = 18.dp,
     offsetY: Dp = 6.dp
-): Modifier = this.drawBehind {
+): Modifier = this.drawWithCache {
     val blurPx = blurRadius.toPx()
-    if (blurPx <= 0f || color.alpha <= 0f) return@drawBehind
+    if (blurPx <= 0f || color.alpha <= 0f) {
+        return@drawWithCache onDrawBehind {}
+    }
     val offsetYPx = offsetY.toPx()
     val outline = shape.createOutline(size, layoutDirection, this)
     val clipBoundary = Path().apply { addOutline(outline) }
@@ -198,9 +200,11 @@ fun Modifier.glassDropShadow(
             maskFilter = BlurMaskFilter(blurPx, BlurMaskFilter.Blur.NORMAL)
         }
     }
-    clipPath(clipBoundary, clipOp = ClipOp.Difference) {
-        drawIntoCanvas { canvas ->
-            canvas.drawPath(shadowPath, paint)
+    onDrawBehind {
+        clipPath(clipBoundary, clipOp = ClipOp.Difference) {
+            drawIntoCanvas { canvas ->
+                canvas.drawPath(shadowPath, paint)
+            }
         }
     }
 }

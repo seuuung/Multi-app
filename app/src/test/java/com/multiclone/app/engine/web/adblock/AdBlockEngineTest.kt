@@ -242,5 +242,51 @@ class AdBlockEngineTest {
         val script = AdBlockManager.buildCosmeticInjectionScript(selectors)
         assertTrue(script.contains("mc-adblock-style"))
         assertTrue(script.contains("mcOverlayGuardInstalled"))
+        assertTrue(script.contains("subtree: false"))
+        assertTrue(script.contains("requestIdleCallback"))
+    }
+
+    @Test
+    fun fastHotPathCachesHostDecisionsAndRespectsPageAllowlist() {
+        val matcher = AdBlockRuleMatcher(
+            blockedDomains = setOf("doubleclick.net", "adservice.example.com"),
+            exceptionDomains = setOf("safe.doubleclick.net")
+        )
+
+        // 동일 호스트 반복 조회 및 예외 도메인 일관성 검증
+        repeat(3) {
+            assertTrue(
+                matcher.shouldBlockRequestFast(
+                    requestUrl = "https://stats.doubleclick.net/pixel.js",
+                    isPageAllowlisted = false,
+                    isMainFrame = false,
+                    enabled = true
+                )
+            )
+            assertFalse(
+                matcher.shouldBlockRequestFast(
+                    requestUrl = "https://safe.doubleclick.net/sdk.js",
+                    isPageAllowlisted = false,
+                    isMainFrame = false,
+                    enabled = true
+                )
+            )
+            assertFalse(
+                matcher.shouldBlockRequestFast(
+                    requestUrl = "https://stats.doubleclick.net/pixel.js",
+                    isPageAllowlisted = true,
+                    isMainFrame = false,
+                    enabled = true
+                )
+            )
+            assertFalse(
+                matcher.shouldBlockRequestFast(
+                    requestUrl = "https://stats.doubleclick.net/page.html",
+                    isPageAllowlisted = false,
+                    isMainFrame = true,
+                    enabled = true
+                )
+            )
+        }
     }
 }
