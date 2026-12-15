@@ -5,6 +5,7 @@ import androidx.core.content.ContextCompat
 import androidx.webkit.ProxyConfig
 import androidx.webkit.ProxyController
 import androidx.webkit.WebViewFeature
+import com.multiclone.app.engine.web.ActiveWebProfileWindowRegistry
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -237,6 +238,10 @@ class NetworkPrivacyController(
     }
 
     private fun appendDebugLog(entry: NetworkDebugEntry) {
+        // 숨김 프로필 창이 활성 상태일 때는 방문 도메인이 전역 디버그 로그에 남지 않도록 기록을 억제합니다.
+        if (ActiveWebProfileWindowRegistry.hasActiveHiddenWindow()) {
+            return
+        }
         val snapshot = synchronized(debugLogLock) {
             if (debugRingBuffer.size >= MAX_DEBUG_ENTRIES) {
                 debugRingBuffer.removeFirst()

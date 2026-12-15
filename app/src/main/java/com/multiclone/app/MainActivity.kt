@@ -496,6 +496,8 @@ private fun MultiCloneRoot(
                         onToggleAutoCheck = viewModel::setAutoCheckOnStartup,
                         onToggleSecureWindow = viewModel::setSecureWindowEnabled,
                         onToggleBiometricLock = onToggleBiometricLock,
+                        onToggleBlockThirdPartyCookies = viewModel::setBlockThirdPartyCookies,
+                        onToggleBlockExternalWebDownloads = viewModel::setBlockExternalWebDownloads,
                         onToggleAdBlock = viewModel::setAdBlockEnabled,
                         onUpdateAdBlockFilters = viewModel::updateAdBlockFilters,
                         onRemoveAdBlockAllowlistHost = viewModel::removeAdBlockAllowlistedHost,

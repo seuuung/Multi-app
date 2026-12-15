@@ -91,6 +91,8 @@ fun SettingsScreen(
     onToggleAutoCheck: (Boolean) -> Unit,
     onToggleSecureWindow: (Boolean) -> Unit,
     onToggleBiometricLock: (Boolean) -> Unit,
+    onToggleBlockThirdPartyCookies: (Boolean) -> Unit,
+    onToggleBlockExternalWebDownloads: (Boolean) -> Unit,
     onToggleAdBlock: (Boolean) -> Unit,
     onUpdateAdBlockFilters: () -> Unit,
     onRemoveAdBlockAllowlistHost: (String) -> Unit,
@@ -500,6 +502,20 @@ fun SettingsScreen(
                         subtitle = "앱 및 홈 바로가기 웹 창 열기 시 본인 확인 필요",
                         checked = privacyPreferences.biometricLockEnabled,
                         onCheckedChange = onToggleBiometricLock
+                    )
+                    TossHairlineDivider(startIndent = 20.dp)
+                    SettingsSwitchRow(
+                        title = "서드파티 쿠키 차단",
+                        subtitle = "교차 사이트 추적 쿠키 차단 · 일부 외부 로그인이 안 되면 끌 수 있어요",
+                        checked = privacyPreferences.blockThirdPartyCookies,
+                        onCheckedChange = onToggleBlockThirdPartyCookies
+                    )
+                    TossHairlineDivider(startIndent = 20.dp)
+                    SettingsSwitchRow(
+                        title = "웹 외부 다운로드 차단",
+                        subtitle = "공용 다운로드 폴더·시스템 기록에 남지 않게 차단 · 숨김 프로필은 항상 차단",
+                        checked = privacyPreferences.blockExternalWebDownloads,
+                        onCheckedChange = onToggleBlockExternalWebDownloads
                     )
                     TossHairlineDivider(startIndent = 20.dp)
                     SettingsListRow(

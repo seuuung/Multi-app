@@ -15,7 +15,7 @@ import android.os.SystemClock
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
-import android.webkit.CookieManager
+import android.webkit.GeolocationPermissions
 import android.webkit.JsResult
 import android.webkit.PermissionRequest
 import android.webkit.RenderProcessGoneDetail
@@ -119,6 +119,8 @@ import com.multiclone.app.domain.model.WebProfile
 import com.multiclone.app.engine.network.NetworkPrivacyController
 import com.multiclone.app.engine.security.BiometricAuthHelper
 import com.multiclone.app.engine.security.PrivacyConfigStore
+import com.multiclone.app.engine.web.ActiveWebProfileWindowRegistry
+import com.multiclone.app.engine.web.PurgeableWebWindow
 import com.multiclone.app.engine.web.WebChromeBarsVisibilityController
 import com.multiclone.app.engine.web.WebChromeCompatHelper
 import com.multiclone.app.engine.web.WebHistoryFallbackNavigator
@@ -134,6 +136,8 @@ import com.multiclone.app.ui.components.AppleSheetHandle
 import com.multiclone.app.ui.components.BiometricLockGateScreen
 import com.multiclone.app.ui.components.FrostedGlassCanvas
 import com.multiclone.app.ui.components.TossHairlineDivider
+import com.multiclone.app.ui.components.TossPrimaryButton
+import com.multiclone.app.ui.components.TossSecondaryButton
 import com.multiclone.app.ui.components.frostedGlass
 import com.multiclone.app.ui.theme.AppTheme
 import com.multiclone.app.ui.theme.MultiCloneTheme
@@ -144,19 +148,28 @@ import kotlinx.coroutines.withContext
 /**
  * 각 웹 프로필을 Apple Safari 스타일의 깔끔한 독립 창과 격리된 WebView Profile로 실행합니다.
  */
-class WebProfileActivity : FragmentActivity() {
+class WebProfileActivity : FragmentActivity(), PurgeableWebWindow {
 
     private val profileManager = WebProfileManager()
     private lateinit var shortcutManager: WebShortcutManager
     private lateinit var navigationStateStore: WebNavigationStateStore
     private lateinit var adBlockManager: AdBlockManager
     private lateinit var networkPrivacyController: NetworkPrivacyController
+    private lateinit var privacyConfigStore: PrivacyConfigStore
 
     private var activeProfileKey: String? = null
     var isHiddenProfileWindow: Boolean = false
         private set
+    @Volatile
+    private var isPurgedByDeletion: Boolean = false
     private var activeWebView: WebView? = null
     private var activeChildPopupWebView: WebView? = null
+
+    override val windowProfileKey: String
+        get() = activeProfileKey.orEmpty()
+
+    override val isHiddenWindow: Boolean
+        get() = isHiddenProfileWindow
     @Volatile
     private var currentPageUrlForAdBlock: String? = null
     @Volatile
@@ -201,6 +214,7 @@ class WebProfileActivity : FragmentActivity() {
         navigationStateStore = appContainer.webNavigationStateStore
         adBlockManager = appContainer.adBlockManager
         networkPrivacyController = appContainer.networkPrivacyController
+        privacyConfigStore = appContainer.privacyConfigStore
 
         val profileKey = intent.getStringExtra(EXTRA_PROFILE_KEY)
         if (profileKey.isNullOrBlank()) {
@@ -227,13 +241,19 @@ class WebProfileActivity : FragmentActivity() {
                 return@launch
             }
 
-            applyTaskDescription(verifiedProfile.displayName, verifiedProfile.accentColorHex.toInt())
+            // 숨김 프로필은 시스템 태스크/최근 앱 메타데이터에 실제 프로필명이 남지 않도록 중립 라벨 사용
+            if (verifiedProfile.isHidden) {
+                applyTaskDescription("MultiClone", 0xFF10141C.toInt())
+            } else {
+                applyTaskDescription(verifiedProfile.displayName, verifiedProfile.accentColorHex.toInt())
+            }
             isHiddenProfileWindow = verifiedProfile.isHidden
             if (verifiedProfile.isHidden) {
                 PrivacyConfigStore.applyWindowSecurity(window, true)
                 applyExcludeFromRecents(true)
             }
             activeProfileKey = verifiedProfile.profileKey
+            ActiveWebProfileWindowRegistry.register(this@WebProfileActivity)
 
             // 메인 스레드 디스크 I/O 블로킹 방지를 위해 초기 복원 상태를 IO 스레드에서 프리로드
             val (preloadedState, preloadedBundle) = withContext(Dispatchers.IO) {
@@ -300,6 +320,7 @@ class WebProfileActivity : FragmentActivity() {
                             preloadedBundle = preloadedBundle,
                             navigationStateStore = navigationStateStore,
                             adBlockManager = adBlockManager,
+                            blockThirdPartyCookies = privacyPrefs.blockThirdPartyCookies,
                             isMultiProfileSupported = profileManager.isMultiProfileSupported(),
                             allowPinShortcut = !verifiedProfile.isHidden,
                             onPinShortcut = {
@@ -330,19 +351,57 @@ class WebProfileActivity : FragmentActivity() {
     }
 
     override fun onPause() {
-        cancelPendingSnapshotSave(activeWebView)
-        persistActiveNavigationState(includeWebViewSnapshot = true, asyncBlobWrite = false)
-        activeProfileKey?.let { flushCookiesThrottled(it, force = true) }
+        if (!isPurgedByDeletion) {
+            cancelPendingSnapshotSave(activeWebView)
+            persistActiveNavigationState(includeWebViewSnapshot = true, asyncBlobWrite = false)
+            activeProfileKey?.let { flushCookiesThrottled(it, force = true) }
+        }
         activeChildPopupWebView?.onPause()
         activeWebView?.onPause()
         super.onPause()
     }
 
     override fun onStop() {
-        cancelPendingSnapshotSave(activeWebView)
-        persistActiveNavigationState(includeWebViewSnapshot = true, asyncBlobWrite = false)
-        activeProfileKey?.let { flushCookiesThrottled(it, force = true) }
+        if (!isPurgedByDeletion) {
+            cancelPendingSnapshotSave(activeWebView)
+            persistActiveNavigationState(includeWebViewSnapshot = true, asyncBlobWrite = false)
+            activeProfileKey?.let { flushCookiesThrottled(it, force = true) }
+        }
         super.onStop()
+    }
+
+    override fun onDestroy() {
+        ActiveWebProfileWindowRegistry.unregister(this)
+        super.onDestroy()
+    }
+
+    override fun purgeAndCloseForDeletion() {
+        isPurgedByDeletion = true
+        val mainView = activeWebView
+        pendingScrollSaveRunnable?.let { mainView?.removeCallbacks(it) }
+        pendingScrollSaveRunnable = null
+        cancelPendingSnapshotSave(mainView)
+
+        val childView = activeChildPopupWebView
+        activeChildPopupWebView = null
+        childView?.let { destroyWebViewSafely(it) }
+
+        activeWebView = null
+        mainView?.let { destroyWebViewSafely(it) }
+
+        runCatching { finishAndRemoveTask() }.onFailure { finish() }
+    }
+
+    private fun destroyWebViewSafely(view: WebView) {
+        runCatching {
+            view.stopLoading()
+            view.clearCache(true)
+            view.clearHistory()
+            view.clearFormData()
+            view.loadUrl("about:blank")
+            (view.parent as? ViewGroup)?.removeView(view)
+            view.destroy()
+        }
     }
 
     private fun updateAdBlockPageContext(url: String?) {
@@ -351,6 +410,7 @@ class WebProfileActivity : FragmentActivity() {
     }
 
     private fun flushCookiesThrottled(profileKey: String, force: Boolean = false) {
+        if (isPurgedByDeletion) return
         val now = SystemClock.elapsedRealtime()
         if (force || now - lastCookieFlushElapsedMs >= COOKIE_FLUSH_THROTTLE_MS) {
             lastCookieFlushElapsedMs = now
@@ -386,6 +446,7 @@ class WebProfileActivity : FragmentActivity() {
         includeWebViewSnapshot: Boolean = true,
         asyncBlobWrite: Boolean = false
     ) {
+        if (isPurgedByDeletion) return
         val key = activeProfileKey ?: return
         if (isAwaitingInitialScrollRestore || isRestoringInitialSession) return
         val webView = activeWebView
@@ -461,15 +522,28 @@ class WebProfileActivity : FragmentActivity() {
         preloadedBundle: Bundle?,
         navigationStateStore: WebNavigationStateStore,
         adBlockManager: AdBlockManager,
+        blockThirdPartyCookies: Boolean,
         isMultiProfileSupported: Boolean,
         allowPinShortcut: Boolean,
         onPinShortcut: () -> Unit,
         onClose: () -> Unit
     ) {
+        var isolationAttachFailed by remember(profile.profileKey) { mutableStateOf(false) }
+        if (!isMultiProfileSupported || isolationAttachFailed) {
+            WebIsolationBlockedScreen(
+                profileName = profile.displayName,
+                onClose = onClose
+            )
+            return
+        }
+
         val initialUrl = remember(profile.profileKey, profile.url, preloadedState) {
             preloadedState?.lastUrl?.takeIf { isAllowedWebUrl(it) } ?: profile.url
         }
         var consumedPreloadedSnapshot by remember(profile.profileKey) { mutableStateOf(false) }
+        var pendingGeolocationRequest by remember {
+            mutableStateOf<Pair<String, GeolocationPermissions.Callback>?>(null)
+        }
 
         val adBlockState by adBlockManager.state.collectAsStateWithLifecycle()
         var webViewRef by remember { mutableStateOf<WebView?>(null) }
@@ -529,6 +603,14 @@ class WebProfileActivity : FragmentActivity() {
         }
         LaunchedEffect(currentUrl, isSiteAllowlisted) {
             isCurrentPageAllowlistedForAdBlock = isSiteAllowlisted
+        }
+        LaunchedEffect(blockThirdPartyCookies, webViewRef) {
+            val view = webViewRef ?: return@LaunchedEffect
+            profileManager.updateThirdPartyCookiePolicy(
+                webView = view,
+                profileKey = profile.profileKey,
+                allowThirdPartyCookies = !blockThirdPartyCookies
+            )
         }
         val isAdBlockActiveOnSite = adBlockState.enabled && !isSiteAllowlisted
         val loadProgressState = remember { mutableFloatStateOf(0f) }
@@ -784,11 +866,15 @@ class WebProfileActivity : FragmentActivity() {
                             ViewGroup.LayoutParams.MATCH_PARENT
                         )
 
-                        // 최초 loadUrl 호출 전 반드시 독립 프로필 연결
-                        val attachedProfile = profileManager.attachProfile(this, profile.profileKey)
+                        // 최초 loadUrl/restoreState 호출 전 반드시 독립 프로필 연결 (Fail-Closed: 실패 시 전역 폴백 차단)
+                        val attachedProfile = profileManager.attachProfile(
+                            webView = this,
+                            profileKey = profile.profileKey,
+                            allowThirdPartyCookies = !blockThirdPartyCookies
+                        )
                         if (attachedProfile == null) {
-                            CookieManager.getInstance().setAcceptCookie(true)
-                            CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
+                            post { isolationAttachFailed = true }
+                            return@apply
                         }
 
                         configureChromeWebSettings(this, desktopMode)
@@ -1070,10 +1156,14 @@ class WebProfileActivity : FragmentActivity() {
                                         ViewGroup.LayoutParams.MATCH_PARENT,
                                         ViewGroup.LayoutParams.MATCH_PARENT
                                     )
-                                    val childProfile = profileManager.attachProfile(this, profile.profileKey)
+                                    val childProfile = profileManager.attachProfile(
+                                        webView = this,
+                                        profileKey = profile.profileKey,
+                                        allowThirdPartyCookies = !privacyConfigStore.preferences.value.blockThirdPartyCookies
+                                    )
                                     if (childProfile == null) {
-                                        CookieManager.getInstance().setAcceptCookie(true)
-                                        CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
+                                        destroy()
+                                        return false
                                     }
                                     configureChromeWebSettings(this, desktopMode)
                                     attachDownloadListener(this, profile.profileKey)
@@ -1197,6 +1287,25 @@ class WebProfileActivity : FragmentActivity() {
                                 fullscreenCustomView = null
                                 fullscreenCustomViewCallback = null
                                 callback?.onCustomViewHidden()
+                            }
+
+                            override fun onGeolocationPermissionsShowPrompt(
+                                origin: String?,
+                                callback: GeolocationPermissions.Callback?
+                            ) {
+                                if (origin.isNullOrBlank() || callback == null) {
+                                    callback?.invoke(origin, false, false)
+                                    return
+                                }
+                                // 직전 미응답 요청이 남아 있다면 안전하게 거부 처리 후 새 요청 표시
+                                pendingGeolocationRequest?.let { (prevOrigin, prevCb) ->
+                                    prevCb.invoke(prevOrigin, false, false)
+                                }
+                                pendingGeolocationRequest = origin to callback
+                            }
+
+                            override fun onGeolocationPermissionsHidePrompt() {
+                                pendingGeolocationRequest = null
                             }
 
                             override fun onPermissionRequest(request: PermissionRequest?) {
@@ -1329,12 +1438,18 @@ class WebProfileActivity : FragmentActivity() {
                     }
                 },
                 onRelease = { view ->
+                    pendingGeolocationRequest?.let { (origin, cb) ->
+                        cb.invoke(origin, false, false)
+                    }
+                    pendingGeolocationRequest = null
                     dismissPopupOverlay()
                     pendingScrollSaveRunnable?.let { view.removeCallbacks(it) }
                     pendingScrollSaveRunnable = null
                     cancelPendingSnapshotSave(view)
-                    persistActiveNavigationState(includeWebViewSnapshot = true, asyncBlobWrite = false)
-                    activeProfileKey?.let { flushCookiesThrottled(it, force = true) }
+                    if (!isPurgedByDeletion) {
+                        persistActiveNavigationState(includeWebViewSnapshot = true, asyncBlobWrite = false)
+                        activeProfileKey?.let { flushCookiesThrottled(it, force = true) }
+                    }
                     if (activeWebView === view) {
                         activeWebView = null
                     }
@@ -1521,6 +1636,57 @@ class WebProfileActivity : FragmentActivity() {
                 )
             }
         }
+        }
+
+        pendingGeolocationRequest?.let { (geoOrigin, geoCallback) ->
+            val geoHost = remember(geoOrigin) {
+                Uri.parse(geoOrigin).host.orEmpty().removePrefix("www.").ifBlank { geoOrigin }
+            }
+            ModalBottomSheet(
+                onDismissRequest = {
+                    geoCallback.invoke(geoOrigin, false, false)
+                    pendingGeolocationRequest = null
+                },
+                sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+                containerColor = AppTheme.colors.glassSheet,
+                shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
+                dragHandle = { AppleSheetHandle() }
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .navigationBarsPadding()
+                        .padding(horizontal = 22.dp, vertical = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(14.dp)
+                ) {
+                    Text(
+                        text = "위치 정보 요청",
+                        style = MaterialTheme.typography.titleLarge,
+                        color = AppTheme.colors.textPrimary
+                    )
+                    Text(
+                        text = "'$geoHost' 사이트가 기기의 위치 정보를 요청했어요. 허용하더라도 이번 세션에만 임시 적용되며 프로필 삭제 시 함께 정리됩니다.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = AppTheme.colors.textSecondary
+                    )
+                    TossPrimaryButton(
+                        text = "이번만 허용",
+                        onClick = {
+                            geoCallback.invoke(geoOrigin, true, false)
+                            pendingGeolocationRequest = null
+                        }
+                    )
+                    TossSecondaryButton(
+                        text = "거부",
+                        onClick = {
+                            geoCallback.invoke(geoOrigin, false, false)
+                            pendingGeolocationRequest = null
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Spacer(modifier = Modifier.height(6.dp))
+                }
+            }
         }
 
         if (showMoreToolsSheet) {
@@ -1783,6 +1949,48 @@ class WebProfileActivity : FragmentActivity() {
 
                     Spacer(modifier = Modifier.height(6.dp))
                 }
+            }
+        }
+    }
+
+    @Composable
+    private fun WebIsolationBlockedScreen(
+        profileName: String,
+        onClose: () -> Unit
+    ) {
+        FrostedGlassCanvas(modifier = Modifier.fillMaxSize()) {
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .statusBarsPadding()
+                    .navigationBarsPadding()
+                    .padding(horizontal = 28.dp),
+                verticalArrangement = Arrangement.Center,
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.GppMaybe,
+                    contentDescription = null,
+                    tint = AppTheme.colors.danger,
+                    modifier = Modifier.size(44.dp)
+                )
+                Spacer(modifier = Modifier.height(16.dp))
+                Text(
+                    text = "독립 격리 환경을 사용할 수 없어요",
+                    style = MaterialTheme.typography.titleLarge,
+                    color = AppTheme.colors.textPrimary
+                )
+                Spacer(modifier = Modifier.height(8.dp))
+                Text(
+                    text = "'$profileName'의 개인정보가 다른 공간과 섞이지 않도록 실행을 차단했습니다. Play 스토어에서 Android System WebView를 최신 버전으로 업데이트한 뒤 다시 시도해 주세요.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = AppTheme.colors.textSecondary
+                )
+                Spacer(modifier = Modifier.height(24.dp))
+                TossPrimaryButton(
+                    text = "창 닫기",
+                    onClick = onClose
+                )
             }
         }
     }
@@ -2229,11 +2437,15 @@ class WebProfileActivity : FragmentActivity() {
         webView.overScrollMode = View.OVER_SCROLL_IF_CONTENT_SCROLLS
         webView.scrollBarStyle = View.SCROLLBARS_INSIDE_OVERLAY
         webView.isVerticalScrollBarEnabled = true
+        webView.importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS
         webView.settings.apply {
             javaScriptEnabled = true
             domStorageEnabled = true
-            allowContentAccess = true
+            allowContentAccess = false
             allowFileAccess = false
+            @Suppress("DEPRECATION")
+            saveFormData = false
+            setGeolocationEnabled(true)
             setSupportMultipleWindows(true)
             javaScriptCanOpenWindowsAutomatically = false
             mediaPlaybackRequiresUserGesture = false
@@ -2252,12 +2464,23 @@ class WebProfileActivity : FragmentActivity() {
     private fun attachDownloadListener(webView: WebView, profileKey: String) {
         webView.setDownloadListener { url, userAgent, contentDisposition, mimeType, _ ->
             if (!isAllowedWebUrl(url)) return@setDownloadListener
+            val blockDownloads = isHiddenProfileWindow ||
+                privacyConfigStore.preferences.value.blockExternalWebDownloads
+            if (blockDownloads) {
+                val reason = if (isHiddenProfileWindow) {
+                    "숨겨진 프로필에서는 시스템 흔적 방지를 위해 외부 다운로드가 차단되어 있어요."
+                } else {
+                    "설정에서 웹 외부 다운로드가 차단되어 있어요."
+                }
+                Toast.makeText(this@WebProfileActivity, reason, Toast.LENGTH_SHORT).show()
+                return@setDownloadListener
+            }
             runCatching {
                 val guessed = URLUtil.guessFileName(url, contentDisposition, mimeType)
                 val safeFileName = WebChromeCompatHelper.sanitizeDownloadFileName(guessed, url)
                 val request = DownloadManager.Request(Uri.parse(url)).apply {
                     if (!mimeType.isNullOrBlank()) setMimeType(mimeType)
-                    val cookies = profileManager.getCookieManager(profileKey).getCookie(url)
+                    val cookies = profileManager.getCookieManager(profileKey)?.getCookie(url)
                     if (!cookies.isNullOrBlank()) addRequestHeader("Cookie", cookies)
                     if (!userAgent.isNullOrBlank()) addRequestHeader("User-Agent", userAgent)
                     setTitle(safeFileName)

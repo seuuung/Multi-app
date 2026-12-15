@@ -24,7 +24,7 @@ import com.multiclone.app.engine.web.adblock.AdBlockManager
 import com.multiclone.app.engine.workprofile.WorkProfileManager
 import com.multiclone.app.ui.screens.webcontainer.WebProfileActivity
 
-class AppContainer(application: Application) {
+class AppContainer(val application: Application) {
     val selfPackageName: String = application.packageName
     private val database: AppDatabase = AppDatabase.getInstance(application)
 

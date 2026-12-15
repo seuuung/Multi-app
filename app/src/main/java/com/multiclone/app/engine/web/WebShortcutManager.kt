@@ -44,6 +44,22 @@ class WebShortcutManager(private val context: Context) {
         return ShortcutManagerCompat.requestPinShortcut(context, shortcutInfo, null)
     }
 
+    /**
+     * 삭제된 웹 프로필의 홈 화면 고정 바로가기를 비활성화해 잔여 실행 경로와 메타데이터를 무효화합니다.
+     */
+    fun disableShortcut(profileKey: String) {
+        if (profileKey.isBlank()) return
+        val shortcutId = "web_profile_$profileKey"
+        runCatching {
+            ShortcutManagerCompat.disableShortcuts(
+                context,
+                listOf(shortcutId),
+                "삭제된 웹 프로필입니다."
+            )
+            ShortcutManagerCompat.removeDynamicShortcuts(context, listOf(shortcutId))
+        }
+    }
+
     private fun renderProfileIconBitmap(label: String, backgroundColor: Int): Bitmap {
         val size = 192
         val bitmap = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)

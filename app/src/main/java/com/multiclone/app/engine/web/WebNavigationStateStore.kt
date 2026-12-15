@@ -2,9 +2,11 @@ package com.multiclone.app.engine.web
 
 import android.content.Context
 import android.os.Bundle
+import com.multiclone.app.engine.security.KeystoreSecretBox
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import java.io.RandomAccessFile
 import java.security.MessageDigest
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.ExecutorService
@@ -27,6 +29,8 @@ interface NavigationKeyValueStorage {
     fun getString(key: String): String?
     fun putString(key: String, value: String)
     fun remove(key: String)
+    fun removeSync(key: String) = remove(key)
+    fun getAllKeys(): Set<String> = emptySet()
 }
 
 /**
@@ -36,6 +40,37 @@ interface NavigationBlobStorage {
     fun readBytes(key: String): ByteArray?
     fun writeBytes(key: String, bytes: ByteArray): Boolean
     fun delete(key: String)
+    fun listKeys(): Set<String> = emptySet()
+}
+
+/**
+ * 탐색 기록(URL 목록 및 WebView 바이너리 스냅샷)을 디스크 저장 전 암호화하기 위한 추상화입니다.
+ */
+interface NavigationDataCipher {
+    fun encryptString(plainText: String): String?
+    fun decryptString(cipherText: String): String?
+    fun encryptBytes(plainBytes: ByteArray): ByteArray?
+    fun decryptBytes(cipherBytes: ByteArray): ByteArray?
+}
+
+private class KeystoreNavigationCipher : NavigationDataCipher {
+    private val secretBox = KeystoreSecretBox(KEY_ALIAS)
+
+    override fun encryptString(plainText: String): String? =
+        runCatching { secretBox.encrypt(plainText) }.getOrNull()
+
+    override fun decryptString(cipherText: String): String? =
+        runCatching { secretBox.decrypt(cipherText) }.getOrNull()
+
+    override fun encryptBytes(plainBytes: ByteArray): ByteArray? =
+        runCatching { secretBox.encryptBytes(plainBytes) }.getOrNull()
+
+    override fun decryptBytes(cipherBytes: ByteArray): ByteArray? =
+        runCatching { secretBox.decryptBytes(cipherBytes) }.getOrNull()
+
+    companion object {
+        private const val KEY_ALIAS = "multiclone_web_nav_state_v1"
+    }
 }
 
 private class SharedPrefsNavigationStorage(context: Context) : NavigationKeyValueStorage {
@@ -51,23 +86,29 @@ private class SharedPrefsNavigationStorage(context: Context) : NavigationKeyValu
         prefs.edit().remove(key).apply()
     }
 
+    override fun removeSync(key: String) {
+        prefs.edit().remove(key).commit()
+    }
+
+    override fun getAllKeys(): Set<String> = prefs.all.keys.toSet()
+
     companion object {
         private const val PREF_NAME = "multiclone_web_nav_state"
     }
 }
 
-private class FileNavigationBlobStorage(private val rootDir: File) : NavigationBlobStorage {
+internal class FileNavigationBlobStorage(private val rootDir: File) : NavigationBlobStorage {
 
     override fun readBytes(key: String): ByteArray? {
         val target = resolveFile(key, suffix = ".bin") ?: return null
         if (!target.isFile) return null
         val size = target.length()
-        if (size <= 0L || size > WebViewStateBlobCodec.MAX_STATE_BYTES) return null
+        if (size <= 0L || size > MAX_STORED_BLOB_BYTES) return null
         return runCatching { target.readBytes() }.getOrNull()
     }
 
     override fun writeBytes(key: String, bytes: ByteArray): Boolean {
-        if (bytes.isEmpty() || bytes.size > WebViewStateBlobCodec.MAX_STATE_BYTES) return false
+        if (bytes.isEmpty() || bytes.size > MAX_STORED_BLOB_BYTES) return false
         val target = resolveFile(key, suffix = ".bin") ?: return false
         val tmp = resolveFile(key, suffix = ".bin.tmp") ?: return false
         return runCatching {
@@ -80,24 +121,63 @@ private class FileNavigationBlobStorage(private val rootDir: File) : NavigationB
             } else {
                 // 일부 파일시스템에서 대상 파일 존재 시 renameTo 실패 대응
                 if (target.exists()) {
-                    target.delete()
+                    secureDeleteFile(target)
                 }
                 if (tmp.renameTo(target)) {
                     true
                 } else {
                     target.writeBytes(bytes)
-                    tmp.delete()
+                    secureDeleteFile(tmp)
                     true
                 }
             }
         }.onFailure {
-            runCatching { tmp.delete() }
+            secureDeleteFile(tmp)
         }.getOrDefault(false)
     }
 
     override fun delete(key: String) {
-        resolveFile(key, suffix = ".bin")?.let { runCatching { it.delete() } }
-        resolveFile(key, suffix = ".bin.tmp")?.let { runCatching { it.delete() } }
+        resolveFile(key, suffix = ".bin")?.let { secureDeleteFile(it) }
+        resolveFile(key, suffix = ".bin.tmp")?.let { secureDeleteFile(it) }
+    }
+
+    override fun listKeys(): Set<String> {
+        if (!rootDir.isDirectory) return emptySet()
+        val files = rootDir.listFiles() ?: return emptySet()
+        val keys = LinkedHashSet<String>()
+        for (file in files) {
+            if (!file.isFile) continue
+            val name = file.name
+            when {
+                name.endsWith(".bin.tmp") -> keys.add(name.removeSuffix(".bin.tmp"))
+                name.endsWith(".bin") -> keys.add(name.removeSuffix(".bin"))
+            }
+        }
+        return keys
+    }
+
+    private fun secureDeleteFile(file: File) {
+        runCatching {
+            if (file.isFile) {
+                val len = file.length()
+                if (len in 1L..MAX_STORED_BLOB_BYTES) {
+                    RandomAccessFile(file, "rw").use { raf ->
+                        raf.seek(0L)
+                        val zeroBuf = ByteArray(minOf(len.toInt(), 8192))
+                        var remaining = len
+                        while (remaining > 0L) {
+                            val chunk = minOf(remaining, zeroBuf.size.toLong()).toInt()
+                            raf.write(zeroBuf, 0, chunk)
+                            remaining -= chunk
+                        }
+                        raf.fd.sync()
+                    }
+                }
+            }
+            file.delete()
+        }.onFailure {
+            runCatching { file.delete() }
+        }
     }
 
     private fun resolveFile(key: String, suffix: String): File? {
@@ -123,24 +203,28 @@ private class FileNavigationBlobStorage(private val rootDir: File) : NavigationB
 
     companion object {
         private val SAFE_KEY_REGEX = Regex("^[A-Za-z0-9_-]{1,64}$")
+        // 암호화 헤더 + IV + GCM 태그 여유 포함 상한
+        private const val MAX_STORED_BLOB_BYTES = WebViewStateBlobCodec.MAX_STATE_BYTES + 256
     }
 }
 
 /**
  * 웹 프로필별로 마지막 방문 페이지(URL), 스크롤 위치(scrollX, scrollY),
  * 정제된 탐색 히스토리(historyUrls/currentHistoryIndex),
- * 그리고 Chromium 네이티브 WebView 상태 바이너리 스냅샷을 저장·복원합니다.
- * 보안상 http/https URL만 저장하며, 프로필 삭제 또는 시작 주소 변경 시 해당 상태를 모두 정리합니다.
+ * 그리고 Chromium 네이티브 WebView 상태 바이너리 스냅샷을 암호화해 저장·복원합니다.
+ * 보안상 http/https URL만 저장하며, 프로필 삭제 또는 시작 주소 변경 시 동기 덮어쓰기 삭제를 수행합니다.
  */
 class WebNavigationStateStore internal constructor(
     private val storage: NavigationKeyValueStorage,
-    private val blobStorage: NavigationBlobStorage? = null
+    private val blobStorage: NavigationBlobStorage? = null,
+    private val cipher: NavigationDataCipher? = null
 ) {
     constructor(context: Context) : this(
         storage = SharedPrefsNavigationStorage(context.applicationContext),
         blobStorage = FileNavigationBlobStorage(
             File(context.applicationContext.filesDir, BLOB_DIR_NAME)
-        )
+        ),
+        cipher = KeystoreNavigationCipher()
     )
 
     private data class SavedSignature(
@@ -204,17 +288,32 @@ class WebNavigationStateStore internal constructor(
             put(FIELD_SAVED_AT, baseSanitized.savedAtMillis)
             put(FIELD_HISTORY_URLS, JSONArray(resolvedHistory))
             put(FIELD_HISTORY_INDEX, resolvedIndex)
+        }.toString()
+
+        val payloadToStore = if (cipher != null) {
+            // 암호화 실패 시 평문으로 폴백하지 않음(Fail-Closed)
+            val encrypted = cipher.encryptString(json) ?: return false
+            "$ENCRYPTED_JSON_PREFIX$encrypted"
+        } else {
+            json
         }
-        storage.putString(storageKey(profileKey), json.toString())
+        storage.putString(storageKey(profileKey), payloadToStore)
         lastSavedByProfile[profileKey] = signature
         return true
     }
 
     fun loadState(profileKey: String): WebNavigationState? {
         if (profileKey.isBlank()) return null
-        val raw = storage.getString(storageKey(profileKey)) ?: return null
+        val stored = storage.getString(storageKey(profileKey)) ?: return null
+        val rawJson = if (stored.startsWith(ENCRYPTED_JSON_PREFIX)) {
+            val activeCipher = cipher ?: return null
+            activeCipher.decryptString(stored.removePrefix(ENCRYPTED_JSON_PREFIX)) ?: return null
+        } else {
+            // 이전 버전 평문 데이터 하위 호환 읽기 (다음 저장 시 암호화 전환)
+            stored
+        }
         return runCatching {
-            val json = JSONObject(raw)
+            val json = JSONObject(rawJson)
             val base = sanitizeState(
                 url = json.optString(FIELD_URL, ""),
                 scrollX = json.optInt(FIELD_SCROLL_X, 0),
@@ -307,8 +406,17 @@ class WebNavigationStateStore internal constructor(
     internal fun loadWebViewStateBytes(profileKey: String): ByteArray? {
         val store = blobStorage ?: return null
         if (profileKey.isBlank()) return null
-        synchronized(blobLock) {
-            return store.readBytes(profileKey)
+        val stored = synchronized(blobLock) {
+            store.readBytes(profileKey)
+        } ?: return null
+
+        return if (hasEncryptedBlobHeader(stored)) {
+            val activeCipher = cipher ?: return null
+            val cipherBody = stored.copyOfRange(ENCRYPTED_BLOB_MAGIC.size, stored.size)
+            activeCipher.decryptBytes(cipherBody)
+        } else {
+            // 이전 버전 평문 MCWS 스냅샷 하위 호환 읽기
+            stored
         }
     }
 
@@ -324,17 +432,52 @@ class WebNavigationStateStore internal constructor(
     fun clearState(profileKey: String) {
         if (profileKey.isBlank()) return
         lastSavedByProfile.remove(profileKey)
-        storage.remove(storageKey(profileKey))
+        storage.removeSync(storageKey(profileKey))
         clearWebViewStateBlob(profileKey)
+    }
+
+    /**
+     * Room DB에 등록되지 않은 고아(Orphan) 탐색 기록 키 및 스냅샷 파일을 모두 안전 삭제합니다.
+     */
+    fun purgeOrphanedStates(validProfileKeys: Set<String>): Int {
+        var purged = 0
+        for (rawKey in storage.getAllKeys()) {
+            if (!rawKey.startsWith(KEY_PREFIX)) continue
+            val profileKey = rawKey.removePrefix(KEY_PREFIX)
+            if (profileKey !in validProfileKeys) {
+                clearState(profileKey)
+                purged++
+            }
+        }
+        val blobKeys = synchronized(blobLock) {
+            blobStorage?.listKeys().orEmpty()
+        }
+        for (blobKey in blobKeys) {
+            if (blobKey !in validProfileKeys) {
+                clearWebViewStateBlob(blobKey)
+                purged++
+            }
+        }
+        return purged
     }
 
     private fun writeBlobIfCurrent(
         store: NavigationBlobStorage,
         profileKey: String,
-        bytes: ByteArray,
+        plainBytes: ByteArray,
         expectedGeneration: Long
     ): Boolean {
-        val digest = sha256Hex(bytes)
+        val digest = sha256Hex(plainBytes)
+        val payloadToWrite = if (cipher != null) {
+            val encrypted = cipher.encryptBytes(plainBytes) ?: return false
+            ByteArray(ENCRYPTED_BLOB_MAGIC.size + encrypted.size).apply {
+                System.arraycopy(ENCRYPTED_BLOB_MAGIC, 0, this, 0, ENCRYPTED_BLOB_MAGIC.size)
+                System.arraycopy(encrypted, 0, this, ENCRYPTED_BLOB_MAGIC.size, encrypted.size)
+            }
+        } else {
+            plainBytes
+        }
+
         synchronized(blobLock) {
             if (currentBlobGeneration(profileKey) != expectedGeneration) {
                 return false
@@ -342,12 +485,20 @@ class WebNavigationStateStore internal constructor(
             if (lastSavedBlobDigestByProfile[profileKey] == digest) {
                 return true
             }
-            val written = store.writeBytes(profileKey, bytes)
+            val written = store.writeBytes(profileKey, payloadToWrite)
             if (written) {
                 lastSavedBlobDigestByProfile[profileKey] = digest
             }
             return written
         }
+    }
+
+    private fun hasEncryptedBlobHeader(bytes: ByteArray): Boolean {
+        if (bytes.size <= ENCRYPTED_BLOB_MAGIC.size) return false
+        for (i in ENCRYPTED_BLOB_MAGIC.indices) {
+            if (bytes[i] != ENCRYPTED_BLOB_MAGIC[i]) return false
+        }
+        return true
     }
 
     private fun nextBlobGeneration(profileKey: String): Long =
@@ -359,6 +510,13 @@ class WebNavigationStateStore internal constructor(
     companion object {
         private const val KEY_PREFIX = "nav_state_"
         private const val BLOB_DIR_NAME = "web_nav_state"
+        private const val ENCRYPTED_JSON_PREFIX = "enc:v1:"
+        private val ENCRYPTED_BLOB_MAGIC = byteArrayOf(
+            'M'.code.toByte(),
+            'C'.code.toByte(),
+            'E'.code.toByte(),
+            '1'.code.toByte()
+        )
         private const val FIELD_URL = "url"
         private const val FIELD_SCROLL_X = "scrollX"
         private const val FIELD_SCROLL_Y = "scrollY"

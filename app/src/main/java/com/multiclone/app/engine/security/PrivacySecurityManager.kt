@@ -13,7 +13,9 @@ import kotlinx.coroutines.flow.asStateFlow
 
 data class PrivacyPreferences(
     val secureWindowEnabled: Boolean = false,
-    val biometricLockEnabled: Boolean = false
+    val biometricLockEnabled: Boolean = false,
+    val blockThirdPartyCookies: Boolean = true,
+    val blockExternalWebDownloads: Boolean = false
 )
 
 /**
@@ -30,7 +32,9 @@ class PrivacyConfigStore(context: Context) {
     private fun readPreferences(): PrivacyPreferences {
         return PrivacyPreferences(
             secureWindowEnabled = prefs.getBoolean(KEY_SECURE_WINDOW, false),
-            biometricLockEnabled = prefs.getBoolean(KEY_BIOMETRIC_LOCK, false)
+            biometricLockEnabled = prefs.getBoolean(KEY_BIOMETRIC_LOCK, false),
+            blockThirdPartyCookies = prefs.getBoolean(KEY_BLOCK_THIRD_PARTY_COOKIES, true),
+            blockExternalWebDownloads = prefs.getBoolean(KEY_BLOCK_EXTERNAL_WEB_DOWNLOADS, false)
         )
     }
 
@@ -48,10 +52,22 @@ class PrivacyConfigStore(context: Context) {
         _preferences.value = _preferences.value.copy(biometricLockEnabled = enabled)
     }
 
+    fun setBlockThirdPartyCookies(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_BLOCK_THIRD_PARTY_COOKIES, enabled).apply()
+        _preferences.value = _preferences.value.copy(blockThirdPartyCookies = enabled)
+    }
+
+    fun setBlockExternalWebDownloads(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_BLOCK_EXTERNAL_WEB_DOWNLOADS, enabled).apply()
+        _preferences.value = _preferences.value.copy(blockExternalWebDownloads = enabled)
+    }
+
     companion object {
         private const val PREF_NAME = "multiclone_privacy_prefs"
         private const val KEY_SECURE_WINDOW = "secure_window_flag_enabled"
         private const val KEY_BIOMETRIC_LOCK = "biometric_app_lock_enabled"
+        private const val KEY_BLOCK_THIRD_PARTY_COOKIES = "web_block_third_party_cookies"
+        private const val KEY_BLOCK_EXTERNAL_WEB_DOWNLOADS = "web_block_external_downloads"
 
         fun applyWindowSecurity(window: Window, enabled: Boolean) {
             if (enabled) {

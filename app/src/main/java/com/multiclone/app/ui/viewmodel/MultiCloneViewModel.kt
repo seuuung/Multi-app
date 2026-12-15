@@ -1,6 +1,7 @@
 package com.multiclone.app.ui.viewmodel
 
 import android.content.Intent
+import android.webkit.WebViewDatabase
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
@@ -25,6 +26,7 @@ import com.multiclone.app.engine.security.PrivacyPreferences
 import com.multiclone.app.engine.network.NetworkPrivacyConfig
 import com.multiclone.app.engine.network.NetworkPrivacyUiState
 import com.multiclone.app.engine.update.UpdateCheckResult
+import com.multiclone.app.engine.web.ActiveWebProfileWindowRegistry
 import com.multiclone.app.engine.web.adblock.AdBlockUiState
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -34,6 +36,7 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -138,6 +141,7 @@ class MultiCloneViewModel(
         refreshWorkProfile()
         observeInstallEvents()
         observeClonedAppStatuses()
+        reconcileOrphanedWebData()
         if (container.updateConfigStore.isAutoCheckEnabled()) {
             checkForUpdates(silentIfUpToDateOrError = true)
         }
@@ -483,6 +487,26 @@ class MultiCloneViewModel(
         }
     }
 
+    fun setBlockThirdPartyCookies(enabled: Boolean) {
+        container.privacyConfigStore.setBlockThirdPartyCookies(enabled)
+        val msg = if (enabled) {
+            "웹 프로필 서드파티 쿠키 차단이 켜졌습니다."
+        } else {
+            "웹 프로필 서드파티 쿠키 차단이 꺼졌습니다."
+        }
+        _toastMessages.tryEmit(msg)
+    }
+
+    fun setBlockExternalWebDownloads(enabled: Boolean) {
+        container.privacyConfigStore.setBlockExternalWebDownloads(enabled)
+        val msg = if (enabled) {
+            "웹 외부 시스템 다운로드 차단이 켜졌습니다."
+        } else {
+            "일반 웹 프로필의 외부 다운로드 차단이 꺼졌습니다. (숨김 프로필은 유지)"
+        }
+        _toastMessages.tryEmit(msg)
+    }
+
     fun markAppUnlocked() {
         container.appLockSessionTracker.markUnlocked()
     }
@@ -761,13 +785,54 @@ class MultiCloneViewModel(
         }
     }
 
+    private fun reconcileOrphanedWebData() {
+        viewModelScope.launch {
+            runCatching {
+                val validKeys = container.webProfileRepository
+                    .observeWebProfiles()
+                    .first()
+                    .map { it.profileKey }
+                    .toSet()
+                val purgedProfiles = container.webProfileManager.purgeOrphanedProfiles(validKeys)
+                val purgedStates = withContext(Dispatchers.IO) {
+                    container.webNavigationStateStore.purgeOrphanedStates(validKeys)
+                }
+                if (purgedProfiles > 0 || purgedStates > 0) {
+                    refreshSettings()
+                }
+            }
+        }
+    }
+
     fun deleteWebProfile(profile: WebProfile) {
         viewModelScope.launch {
-            container.webProfileManager.deleteProfileData(profile.profileKey)
-            container.webNavigationStateStore.clearState(profile.profileKey)
+            // 1. 실행 중인 웹 창과 WebView 인스턴스를 먼저 파기해 재저장 레이스 차단
+            ActiveWebProfileWindowRegistry.terminateAndPurge(profile.profileKey)
+            // 2. ProfileStore·쿠키·WebStorage·위치 권한 데이터 삭제 (재시도 포함)
+            val profileDeleted = container.webProfileManager.deleteProfileData(profile.profileKey)
+            // 3. 암호화된 탐색 기록 JSON 및 바이너리 스냅샷 0바이트 덮어쓰기 후 삭제
+            withContext(Dispatchers.IO) {
+                container.webNavigationStateStore.clearState(profile.profileKey)
+            }
+            // 4. 고정/동적 홈 화면 바로가기 비활성화
+            container.webShortcutManager.disableShortcut(profile.profileKey)
+            // 5. 공유 네트워크 디버그 로그 및 레거시 WebViewDatabase 폼/인증 흔적 정리
+            container.networkPrivacyController.clearDebugLogs()
+            runCatching {
+                WebViewDatabase.getInstance(container.application).apply {
+                    clearFormData()
+                    clearHttpAuthUsernamePassword()
+                }
+            }
+            // 6. Room DB 프로필 레코드 삭제
             container.webProfileRepository.deleteProfile(profile.id)
             refreshSettings()
-            _toastMessages.tryEmit("'${profile.displayName}' 프로필 및 세션 데이터가 삭제되었습니다.")
+            val message = if (profileDeleted) {
+                "'${profile.displayName}' 프로필과 모든 세션·탐색 기록이 삭제되었습니다."
+            } else {
+                "'${profile.displayName}' 프로필이 삭제되었습니다. (사용 중이던 WebView 세션은 다음 실행 시 자동 정리됩니다.)"
+            }
+            _toastMessages.tryEmit(message)
         }
     }
 
