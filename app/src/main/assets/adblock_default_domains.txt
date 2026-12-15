@@ -106,3 +106,27 @@ recobell.io
 admixer.co.kr
 tenping.kr
 cizion.com
+adplex.co.kr
+targetpush.co.kr
+mediacategory.com
+ad4989.co.kr
+adinc.co.kr
+admaru.com
+ads-partners.coupang.com
+
+# 추가 팝언더·푸시·리다이렉트 광고망
+popunder.net
+exosrv.com
+onclickalgo.com
+onclickperformance.com
+inpagepush.com
+adtng.com
+trafficfactory.biz
+adskeeper.com
+adskeeper.co.uk
+ad-maven.com
+admaven.com
+alwingulla.com
+glizauvo.net
+dolohen.com
+pushame.com

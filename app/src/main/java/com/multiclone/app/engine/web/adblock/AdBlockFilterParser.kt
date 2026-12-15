@@ -7,7 +7,9 @@ data class ParsedFilterRules(
     val blockedDomains: Set<String>,
     val exceptionDomains: Set<String>,
     val genericCosmeticSelectors: Set<String> = emptySet(),
-    val siteCosmeticSelectors: Map<String, Set<String>> = emptyMap()
+    val siteCosmeticSelectors: Map<String, Set<String>> = emptyMap(),
+    val siteScopedBlockedDomains: Map<String, Set<String>> = emptyMap(),
+    val domainPathRules: Map<String, Set<String>> = emptyMap()
 )
 
 /**
@@ -37,6 +39,8 @@ object AdBlockFilterParser {
         val exceptions = LinkedHashSet<String>()
         val genericCosmetics = LinkedHashSet<String>()
         val siteCosmetics = LinkedHashMap<String, LinkedHashSet<String>>()
+        val siteScopedBlocked = LinkedHashMap<String, LinkedHashSet<String>>()
+        val domainPathRules = LinkedHashMap<String, LinkedHashSet<String>>()
 
         BufferedReader(reader).useLines { lines ->
             lines.forEach { rawLine ->
@@ -45,7 +49,9 @@ object AdBlockFilterParser {
                     blockedOut = blocked,
                     exceptionsOut = exceptions,
                     genericCosmeticOut = if (includeGenericCosmetic) genericCosmetics else null,
-                    siteCosmeticOut = siteCosmetics
+                    siteCosmeticOut = siteCosmetics,
+                    siteScopedBlockedOut = siteScopedBlocked,
+                    domainPathRulesOut = domainPathRules
                 )
             }
         }
@@ -53,7 +59,9 @@ object AdBlockFilterParser {
             blockedDomains = blocked,
             exceptionDomains = exceptions,
             genericCosmeticSelectors = genericCosmetics,
-            siteCosmeticSelectors = siteCosmetics
+            siteCosmeticSelectors = siteCosmetics,
+            siteScopedBlockedDomains = siteScopedBlocked,
+            domainPathRules = domainPathRules
         )
     }
 
@@ -62,7 +70,9 @@ object AdBlockFilterParser {
         blockedOut: MutableSet<String>,
         exceptionsOut: MutableSet<String>,
         genericCosmeticOut: MutableSet<String>? = null,
-        siteCosmeticOut: MutableMap<String, LinkedHashSet<String>>? = null
+        siteCosmeticOut: MutableMap<String, LinkedHashSet<String>>? = null,
+        siteScopedBlockedOut: MutableMap<String, LinkedHashSet<String>>? = null,
+        domainPathRulesOut: MutableMap<String, LinkedHashSet<String>>? = null
     ) {
         val trimmed = rawLine.trim()
         if (trimmed.isEmpty()) return
@@ -105,9 +115,14 @@ object AdBlockFilterParser {
             return
         }
 
-        // Adblock 차단 규칙: ||example.com^ 또는 ||example.com^$third-party
+        // Adblock 차단 규칙: ||example.com^, ||example.com^$domain=a.com|b.com, ||example.com/ads/
         if (trimmed.startsWith("||")) {
-            extractAdblockDomain(trimmed.removePrefix("||"))?.let { blockedOut.add(it) }
+            parseAdblockBlockRule(
+                afterPrefix = trimmed.removePrefix("||"),
+                blockedOut = blockedOut,
+                siteScopedBlockedOut = siteScopedBlockedOut,
+                domainPathRulesOut = domainPathRulesOut
+            )
             return
         }
 
@@ -129,6 +144,90 @@ object AdBlockFilterParser {
                 normalizeHost(tokens[0])?.let { blockedOut.add(it) }
             }
         }
+    }
+
+    private fun parseAdblockBlockRule(
+        afterPrefix: String,
+        blockedOut: MutableSet<String>,
+        siteScopedBlockedOut: MutableMap<String, LinkedHashSet<String>>?,
+        domainPathRulesOut: MutableMap<String, LinkedHashSet<String>>?
+    ) {
+        val dollarIdx = afterPrefix.indexOf('$')
+        val patternPart = if (dollarIdx >= 0) afterPrefix.substring(0, dollarIdx) else afterPrefix
+        val optionsPart = if (dollarIdx >= 0) afterPrefix.substring(dollarIdx + 1) else ""
+
+        // denyallow / redirect / csp 등 특수 옵션은 오탐 방지를 위해 건너뜀
+        if (optionsPart.contains("denyallow=", ignoreCase = true) ||
+            optionsPart.contains("redirect", ignoreCase = true) ||
+            optionsPart.contains("csp=", ignoreCase = true) ||
+            optionsPart.contains("badfilter", ignoreCase = true)
+        ) {
+            return
+        }
+
+        val scopedDomains = extractPositiveScopedDomains(optionsPart)
+        if (optionsPart.contains("domain=", ignoreCase = true) && scopedDomains == null) {
+            // 부정 도메인(~example.com)이 포함된 복합 규칙은 과차단 방지를 위해 제외
+            return
+        }
+
+        // 1) 순수 도메인 규칙: example.com^ 또는 example.com$...
+        if (patternPart.endsWith("^") || (dollarIdx >= 0 && !patternPart.contains('/') && !patternPart.contains('^'))) {
+            val hostCandidate = patternPart.removeSuffix("^")
+            if (hostCandidate.contains('/') || hostCandidate.contains('*') || hostCandidate.contains(':')) {
+                return
+            }
+            val targetHost = normalizeHost(hostCandidate) ?: return
+            if (scopedDomains == null) {
+                blockedOut.add(targetHost)
+            } else if (siteScopedBlockedOut != null) {
+                for (pageDomain in scopedDomains) {
+                    val bucket = siteScopedBlockedOut.getOrPut(pageDomain) { LinkedHashSet() }
+                    if (bucket.size < MAX_SCOPED_DOMAINS_PER_SITE) {
+                        bucket.add(targetHost)
+                    }
+                }
+            }
+            return
+        }
+
+        // 2) 고정 접두 경로 규칙: example.com/ads/ 또는 example.com/popup.js (와일드카드 없는 명확한 경로만)
+        if (domainPathRulesOut != null && scopedDomains == null && !patternPart.contains('*')) {
+            val slashIdx = patternPart.indexOf('/')
+            if (slashIdx <= 0) return
+            val hostPart = patternPart.substring(0, slashIdx)
+            if (hostPart.contains(':') || hostPart.contains('^')) return
+            val targetHost = normalizeHost(hostPart) ?: return
+            val rawPath = patternPart.substring(slashIdx).removeSuffix("^").lowercase()
+            if (rawPath.length < MIN_PATH_PREFIX_LENGTH || rawPath.length > MAX_PATH_PREFIX_LENGTH) return
+            if (rawPath == "/" || rawPath.contains('^')) return
+            val bucket = domainPathRulesOut.getOrPut(targetHost) { LinkedHashSet() }
+            if (bucket.size < MAX_PATH_RULES_PER_HOST) {
+                bucket.add(rawPath)
+            }
+        }
+    }
+
+    private fun extractPositiveScopedDomains(optionsPart: String): List<String>? {
+        if (optionsPart.isEmpty()) return null
+        val options = optionsPart.split(',')
+        for (opt in options) {
+            val trimmedOpt = opt.trim()
+            if (trimmedOpt.startsWith("domain=", ignoreCase = true)) {
+                val rawList = trimmedOpt.substring(7).split('|')
+                if (rawList.isEmpty()) return null
+                val domains = ArrayList<String>(rawList.size)
+                for (raw in rawList) {
+                    val item = raw.trim()
+                    if (item.isEmpty()) continue
+                    if (item.startsWith("~")) return null
+                    val normalized = normalizeHost(item) ?: return null
+                    domains.add(normalized)
+                }
+                return domains.takeIf { it.isNotEmpty() }
+            }
+        }
+        return null
     }
 
     private fun extractAdblockDomain(afterPrefix: String): String? {
@@ -160,6 +259,10 @@ object AdBlockFilterParser {
     }
 
     private const val MAX_COSMETIC_SELECTORS_PER_DOMAIN = 100
+    private const val MAX_SCOPED_DOMAINS_PER_SITE = 100
+    private const val MAX_PATH_RULES_PER_HOST = 40
+    private const val MIN_PATH_PREFIX_LENGTH = 4
+    private const val MAX_PATH_PREFIX_LENGTH = 96
 
     fun isSafeCssSelector(selector: String): Boolean {
         val trimmed = selector.trim()

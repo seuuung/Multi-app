@@ -242,6 +242,7 @@ class AdBlockEngineTest {
         val script = AdBlockManager.buildCosmeticInjectionScript(selectors)
         assertTrue(script.contains("mc-adblock-style"))
         assertTrue(script.contains("mcOverlayGuardInstalled"))
+        assertTrue(script.contains("sweepPopupCandidates"))
         assertTrue(script.contains("sweepMediaOverlays"))
         assertTrue(script.contains("elementsFromPoint"))
         assertTrue(script.contains("subtree: false"))
@@ -371,5 +372,92 @@ class AdBlockEngineTest {
                 )
             )
         }
+    }
+
+    @Test
+    fun enforcesSiteScopedDomainsPathRulesAndSameSiteAdPopups() {
+        val sample = """
+            ||cdn.site.com/ads/
+            ||relay-ad.xyz^${'$'}popup,domain=stream.kr|board.kr
+            ||negated-only.xyz^${'$'}domain=~safe.kr
+        """.trimIndent()
+
+        val parsed = AdBlockFilterParser.parse(StringReader(sample))
+        assertTrue("/ads/" in parsed.domainPathRules["cdn.site.com"].orEmpty())
+        assertTrue("relay-ad.xyz" in parsed.siteScopedBlockedDomains["stream.kr"].orEmpty())
+        assertTrue("relay-ad.xyz" in parsed.siteScopedBlockedDomains["board.kr"].orEmpty())
+        assertFalse("relay-ad.xyz" in parsed.blockedDomains)
+        assertFalse("negated-only.xyz" in parsed.blockedDomains)
+
+        val matcher = AdBlockRuleMatcher(
+            blockedDomains = parsed.blockedDomains,
+            exceptionDomains = parsed.exceptionDomains,
+            siteScopedBlockedDomains = parsed.siteScopedBlockedDomains,
+            domainPathRules = parsed.domainPathRules
+        )
+
+        // 경로 기반 규칙: /ads/ 하위만 차단하고 정상 콘텐츠 경로는 허용
+        assertTrue(
+            matcher.shouldBlockRequestFast(
+                requestUrl = "https://cdn.site.com/ads/banner.gif",
+                isPageAllowlisted = false,
+                isMainFrame = false,
+                enabled = true,
+                pageHost = "stream.kr"
+            )
+        )
+        assertFalse(
+            matcher.shouldBlockRequestFast(
+                requestUrl = "https://cdn.site.com/video/stream.m3u8",
+                isPageAllowlisted = false,
+                isMainFrame = false,
+                enabled = true,
+                pageHost = "stream.kr"
+            )
+        )
+
+        // 사이트 한정 규칙: 지정된 사이트(stream.kr)에서는 차단, 무관한 사이트에서는 허용
+        assertTrue(
+            matcher.shouldBlockRequestFast(
+                requestUrl = "https://go.relay-ad.xyz/p.js",
+                isPageAllowlisted = false,
+                isMainFrame = false,
+                enabled = true,
+                pageHost = "m.stream.kr"
+            )
+        )
+        assertFalse(
+            matcher.shouldBlockRequestFast(
+                requestUrl = "https://go.relay-ad.xyz/p.js",
+                isPageAllowlisted = false,
+                isMainFrame = false,
+                enabled = true,
+                pageHost = "other-news.org"
+            )
+        )
+
+        // 동일 사이트 window.open() 팝업 경로(/popup.php, /out.php)는 차단, 일반 동일 사이트 창은 허용
+        assertTrue(
+            matcher.shouldBlockPopup(
+                targetUrl = "https://stream.kr/popup.php?id=3",
+                pageUrl = "https://stream.kr/watch/10",
+                isUserGesture = true,
+                isFromAnchorLink = false,
+                enabled = true,
+                userAllowlistedHosts = emptySet(),
+                anchorExtraUrl = ""
+            )
+        )
+        assertFalse(
+            matcher.shouldBlockPopup(
+                targetUrl = "https://stream.kr/live-chat/10",
+                pageUrl = "https://stream.kr/watch/10",
+                isUserGesture = true,
+                isFromAnchorLink = false,
+                enabled = true,
+                userAllowlistedHosts = emptySet(),
+                anchorExtraUrl = ""
+            )
+        )
     }
 }

@@ -173,11 +173,15 @@ class WebProfileActivity : FragmentActivity(), PurgeableWebWindow {
     @Volatile
     private var currentPageUrlForAdBlock: String? = null
     @Volatile
+    private var currentPageHostForAdBlock: String? = null
+    @Volatile
     private var isCurrentPageAllowlistedForAdBlock: Boolean = false
     private var latestVisitedUrl: String? = null
     private var latestScrollX: Int = 0
     private var latestScrollY: Int = 0
     private var lastDirectUserNavAtMs: Long = 0L
+    private var lastUserTouchAtMs: Long = 0L
+    private var lastPageFinishedAtMs: Long = 0L
     private var isAwaitingInitialScrollRestore: Boolean = false
     private var isRestoringInitialSession: Boolean = false
     private var isNavigatingViaFallback: Boolean = false
@@ -407,6 +411,7 @@ class WebProfileActivity : FragmentActivity(), PurgeableWebWindow {
 
     private fun updateAdBlockPageContext(url: String?) {
         currentPageUrlForAdBlock = url
+        currentPageHostForAdBlock = AdBlockFilterParser.extractHost(url)
         isCurrentPageAllowlistedForAdBlock = adBlockManager.isSiteAllowlisted(url)
     }
 
@@ -901,6 +906,7 @@ class WebProfileActivity : FragmentActivity(), PurgeableWebWindow {
                                 val forceBar = isEditingAddress || showMoreToolsSheet || showAdBlockSheet
                                 when (event.actionMasked) {
                                     MotionEvent.ACTION_DOWN -> {
+                                        lastUserTouchAtMs = SystemClock.elapsedRealtime()
                                         barsVisibilityController.onTouchDown(event.rawX, event.rawY)
                                     }
                                     MotionEvent.ACTION_POINTER_DOWN -> {
@@ -992,7 +998,8 @@ class WebProfileActivity : FragmentActivity(), PurgeableWebWindow {
                                 if (adBlockManager.shouldBlockFast(
                                         requestUrl = reqUrl,
                                         isPageAllowlisted = isCurrentPageAllowlistedForAdBlock,
-                                        isMainFrame = request.isForMainFrame
+                                        isMainFrame = request.isForMainFrame,
+                                        pageHost = currentPageHostForAdBlock
                                     )
                                 ) {
                                     recordBlockedAd(view)
@@ -1043,6 +1050,29 @@ class WebProfileActivity : FragmentActivity(), PurgeableWebWindow {
                                         }
                                     }
                                     return true
+                                }
+                                // 페이지가 완전히 로드된 뒤 사용자 터치 없이 JS 타이머가 비인증 타 도메인으로 납치하는 리다이렉트 차단
+                                if (request.isForMainFrame &&
+                                    !request.hasGesture() &&
+                                    !isRedirect &&
+                                    adBlockManager.isEnabled() &&
+                                    !isCurrentPageAllowlistedForAdBlock
+                                ) {
+                                    val now = SystemClock.elapsedRealtime()
+                                    val targetHost = AdBlockFilterParser.extractHost(targetUrl)
+                                    val fromHost = lastCommittedHost
+                                    val isSilentCrossSiteHijack = targetHost != null &&
+                                        fromHost != null &&
+                                        !AdBlockRuleMatcher.isSameSiteDomain(fromHost, targetHost) &&
+                                        !AdBlockRuleMatcher.isLegitimateAuthHost(targetHost) &&
+                                        lastPageFinishedAtMs > 0L &&
+                                        now - lastPageFinishedAtMs >= 1_500L &&
+                                        now - lastUserTouchAtMs > 2_500L &&
+                                        now - lastDirectUserNavAtMs > 5_000L
+                                    if (isSilentCrossSiteHijack) {
+                                        recordBlockedAd(view)
+                                        return true
+                                    }
                                 }
                                 if (request.isForMainFrame && !isRedirect) {
                                     navAttemptFromHost = lastCommittedHost
@@ -1160,6 +1190,7 @@ class WebProfileActivity : FragmentActivity(), PurgeableWebWindow {
                                 // 타 도메인 광고 중계 페이지에서 광고만 차단되어 완전 백지가 된 경우 자동 복귀
                                 val finishedHost = AdBlockFilterParser.extractHost(url)
                                 val now = SystemClock.elapsedRealtime()
+                                lastPageFinishedAtMs = now
                                 val fromHost = navAttemptFromHost
                                 val shouldCheckBlankAdLanding = view != null &&
                                     !url.isNullOrBlank() &&
@@ -1176,23 +1207,24 @@ class WebProfileActivity : FragmentActivity(), PurgeableWebWindow {
                                     (blockedAdsAtomic.get() > 0 ||
                                         AdBlockRuleMatcher.isSuspiciousAdRedirectUrl(url, lastCommittedUrl))
 
-                                if (shouldCheckBlankAdLanding && view != null) {
+                                if (shouldCheckBlankAdLanding) {
+                                    val targetWebView = view!!
                                     val expectedUrl = url
-                                    cancelBlankAdLandingCheck(view)
+                                    cancelBlankAdLandingCheck(targetWebView)
                                     val checkTask = Runnable {
-                                        if (!view.isAttachedToWindow || view.url != expectedUrl) return@Runnable
-                                        view.evaluateJavascript(BLANK_PAGE_CHECK_JS) { raw ->
+                                        if (!targetWebView.isAttachedToWindow || targetWebView.url != expectedUrl) return@Runnable
+                                        targetWebView.evaluateJavascript(BLANK_PAGE_CHECK_JS) { raw ->
                                             val result = raw?.trim('"')
-                                            if (result == "BLANK" && view.url == expectedUrl) {
-                                                recoverFromBlankAdLanding(view, expectedUrl)
-                                            } else if (view.url == expectedUrl) {
+                                            if (result == "BLANK" && targetWebView.url == expectedUrl) {
+                                                recoverFromBlankAdLanding(targetWebView, expectedUrl)
+                                            } else if (targetWebView.url == expectedUrl) {
                                                 lastCommittedUrl = expectedUrl
                                                 lastCommittedHost = finishedHost
                                             }
                                         }
                                     }
                                     pendingBlankAdLandingCheck = checkTask
-                                    view.postDelayed(checkTask, 300L)
+                                    targetWebView.postDelayed(checkTask, 300L)
                                 } else if (!url.isNullOrBlank() && isAllowedWebUrl(url) && finishedHost != null) {
                                     lastCommittedUrl = url
                                     lastCommittedHost = finishedHost

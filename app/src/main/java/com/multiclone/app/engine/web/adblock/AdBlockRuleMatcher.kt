@@ -10,7 +10,9 @@ class AdBlockRuleMatcher(
     val blockedDomains: Set<String>,
     val exceptionDomains: Set<String> = emptySet(),
     val genericCosmeticSelectors: Set<String> = emptySet(),
-    val siteCosmeticSelectors: Map<String, Set<String>> = emptyMap()
+    val siteCosmeticSelectors: Map<String, Set<String>> = emptyMap(),
+    val siteScopedBlockedDomains: Map<String, Set<String>> = emptyMap(),
+    val domainPathRules: Map<String, Set<String>> = emptyMap()
 ) {
     private val requestHostBlockCache = ConcurrentHashMap<String, Boolean>()
 
@@ -21,17 +23,23 @@ class AdBlockRuleMatcher(
         enabled: Boolean,
         userAllowlistedHosts: Set<String>
     ): Boolean {
-        if (!enabled || isMainFrame || blockedDomains.isEmpty()) return false
+        if (!enabled || isMainFrame) return false
+        if (blockedDomains.isEmpty() && siteScopedBlockedDomains.isEmpty() && domainPathRules.isEmpty()) {
+            return false
+        }
 
-        if (userAllowlistedHosts.isNotEmpty() && !pageUrl.isNullOrEmpty()) {
-            val pageHost = AdBlockFilterParser.extractHost(pageUrl)
-            if (pageHost != null && matchesDomainOrParent(pageHost, userAllowlistedHosts)) {
-                return false
-            }
+        val pageHost = AdBlockFilterParser.extractHost(pageUrl)
+        if (userAllowlistedHosts.isNotEmpty() && pageHost != null &&
+            matchesDomainOrParent(pageHost, userAllowlistedHosts)
+        ) {
+            return false
         }
 
         val requestHost = AdBlockFilterParser.extractHost(requestUrl) ?: return false
-        return isRequestHostBlocked(requestHost)
+        if (isRequestHostBlocked(requestHost)) return true
+        if (pageHost != null && matchesSiteScopedDomain(pageHost, requestHost)) return true
+        if (matchesDomainPathRule(requestHost, requestUrl)) return true
+        return false
     }
 
     /**
@@ -42,11 +50,18 @@ class AdBlockRuleMatcher(
         requestUrl: String,
         isPageAllowlisted: Boolean,
         isMainFrame: Boolean,
-        enabled: Boolean
+        enabled: Boolean,
+        pageHost: String? = null
     ): Boolean {
-        if (!enabled || isMainFrame || isPageAllowlisted || blockedDomains.isEmpty()) return false
+        if (!enabled || isMainFrame || isPageAllowlisted) return false
+        if (blockedDomains.isEmpty() && siteScopedBlockedDomains.isEmpty() && domainPathRules.isEmpty()) {
+            return false
+        }
         val requestHost = AdBlockFilterParser.extractHost(requestUrl) ?: return false
-        return isRequestHostBlocked(requestHost)
+        if (isRequestHostBlocked(requestHost)) return true
+        if (pageHost != null && matchesSiteScopedDomain(pageHost, requestHost)) return true
+        if (matchesDomainPathRule(requestHost, requestUrl)) return true
+        return false
     }
 
     private fun isRequestHostBlocked(requestHost: String): Boolean {
@@ -87,6 +102,14 @@ class AdBlockRuleMatcher(
         }
 
         if (matchesDomainOrParent(targetHost, blockedDomains)) {
+            return true
+        }
+
+        if (pageHost != null && matchesSiteScopedDomain(pageHost, targetHost)) {
+            return true
+        }
+
+        if (matchesDomainPathRule(targetHost, targetUrl)) {
             return true
         }
 
@@ -131,6 +154,14 @@ class AdBlockRuleMatcher(
             return true
         }
 
+        if (pageHost != null && matchesSiteScopedDomain(pageHost, targetHost)) {
+            return true
+        }
+
+        if (matchesDomainPathRule(targetHost, targetUrl)) {
+            return true
+        }
+
         val effectiveIsAnchor = isVerifiedAnchorLink(
             targetHost = targetHost,
             isFromAnchorLink = isFromAnchorLink,
@@ -145,6 +176,10 @@ class AdBlockRuleMatcher(
             val sameSite = isSameSiteDomain(pageHost, targetHost)
             val isAuthHost = isLegitimateAuthHost(targetHost)
             if (!sameSite && !isAuthHost) {
+                return true
+            }
+            // 동일 사이트라도 window.open()으로 광고/팝업/외부 중계 경로를 띄우는 경우 차단
+            if (sameSite && !isAuthHost && isSuspiciousSameSitePopupUrl(targetUrl)) {
                 return true
             }
         }
@@ -174,6 +209,57 @@ class AdBlockRuleMatcher(
         if (anchorExtraUrl == null) return true
         val extraHost = AdBlockFilterParser.extractHost(anchorExtraUrl) ?: return false
         return isSameSiteDomain(extraHost, targetHost)
+    }
+
+    private fun matchesSiteScopedDomain(pageHost: String, targetHost: String): Boolean {
+        if (siteScopedBlockedDomains.isEmpty()) return false
+        if (exceptionDomains.isNotEmpty() && matchesDomainOrParent(targetHost, exceptionDomains)) {
+            return false
+        }
+        var currentPage: String? = pageHost
+        while (!currentPage.isNullOrEmpty()) {
+            val scopedSet = siteScopedBlockedDomains[currentPage]
+            if (scopedSet != null && matchesDomainOrParent(targetHost, scopedSet)) {
+                return true
+            }
+            val dotIndex = currentPage.indexOf('.')
+            if (dotIndex < 0) break
+            val parent = currentPage.substring(dotIndex + 1)
+            if (!parent.contains('.')) break
+            currentPage = parent
+        }
+        return false
+    }
+
+    private fun matchesDomainPathRule(targetHost: String, fullUrl: String): Boolean {
+        if (domainPathRules.isEmpty()) return false
+        if (exceptionDomains.isNotEmpty() && matchesDomainOrParent(targetHost, exceptionDomains)) {
+            return false
+        }
+        val path = extractNormalizedPath(fullUrl) ?: return false
+        var current: String? = targetHost
+        while (!current.isNullOrEmpty()) {
+            val prefixes = domainPathRules[current]
+            if (prefixes != null) {
+                for (prefix in prefixes) {
+                    if (path.startsWith(prefix)) return true
+                }
+            }
+            val dotIndex = current.indexOf('.')
+            if (dotIndex < 0) break
+            val parent = current.substring(dotIndex + 1)
+            if (!parent.contains('.')) break
+            current = parent
+        }
+        return false
+    }
+
+    private fun extractNormalizedPath(fullUrl: String): String? {
+        val schemeEnd = fullUrl.indexOf("://")
+        if (schemeEnd < 0) return null
+        val pathStart = fullUrl.indexOf('/', schemeEnd + 3)
+        if (pathStart < 0) return null
+        return fullUrl.substring(pathStart).lowercase()
     }
 
     fun getSiteOnlyCosmeticSelectors(pageHost: String): List<String> {
@@ -252,6 +338,34 @@ class AdBlockRuleMatcher(
             "adurl=",
             "bannerid="
         )
+
+        private val SUSPICIOUS_SAME_SITE_POPUP_PATHS = listOf(
+            "/popup",
+            "/pop_",
+            "/pop-",
+            "/pop.php",
+            "/popunder",
+            "/ad_popup",
+            "/adpopup",
+            "/banner_click",
+            "/banner/",
+            "/ads/",
+            "/adclick",
+            "/out.php",
+            "/go.php",
+            "/link.php",
+            "/click.php",
+            "/afu.php"
+        )
+
+        fun isSuspiciousSameSitePopupUrl(targetUrl: String): Boolean {
+            val schemeEnd = targetUrl.indexOf("://")
+            if (schemeEnd < 0) return false
+            val pathStart = targetUrl.indexOf('/', schemeEnd + 3)
+            if (pathStart < 0) return false
+            val pathOnly = targetUrl.substring(pathStart).substringBefore('?').lowercase()
+            return SUSPICIOUS_SAME_SITE_POPUP_PATHS.any { pathOnly.contains(it) }
+        }
 
         fun isLegitimateAuthHost(host: String): Boolean {
             return matchesDomainOrParent(host, LEGITIMATE_POPUP_AUTH_DOMAINS)

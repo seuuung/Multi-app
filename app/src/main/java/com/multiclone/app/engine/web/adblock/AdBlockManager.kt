@@ -51,6 +51,8 @@ class AdBlockManager(private val context: Context) {
     private val cacheDir = File(context.filesDir, "adblock").apply { mkdirs() }
     private val compiledRemoteFile = File(cacheDir, "compiled_remote_rules.txt")
     private val compiledCosmeticFile = File(cacheDir, "compiled_remote_cosmetic.txt")
+    private val compiledScopedFile = File(cacheDir, "compiled_remote_scoped.txt")
+    private val compiledPathsFile = File(cacheDir, "compiled_remote_paths.txt")
     private val ioScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     private val builtInRules: ParsedFilterRules = loadBuiltInAssetRules()
@@ -63,7 +65,9 @@ class AdBlockManager(private val context: Context) {
         blockedDomains = builtInRules.blockedDomains,
         exceptionDomains = builtInRules.exceptionDomains,
         genericCosmeticSelectors = builtInRules.genericCosmeticSelectors,
-        siteCosmeticSelectors = builtInRules.siteCosmeticSelectors
+        siteCosmeticSelectors = builtInRules.siteCosmeticSelectors,
+        siteScopedBlockedDomains = builtInRules.siteScopedBlockedDomains,
+        domainPathRules = builtInRules.domainPathRules
     )
 
     private val _state = MutableStateFlow(
@@ -134,14 +138,16 @@ class AdBlockManager(private val context: Context) {
     fun shouldBlockFast(
         requestUrl: String,
         isPageAllowlisted: Boolean,
-        isMainFrame: Boolean
+        isMainFrame: Boolean,
+        pageHost: String? = null
     ): Boolean {
         if (!_state.value.enabled) return false
         return matcher.shouldBlockRequestFast(
             requestUrl = requestUrl,
             isPageAllowlisted = isPageAllowlisted,
             isMainFrame = isMainFrame,
-            enabled = true
+            enabled = true,
+            pageHost = pageHost
         )
     }
 
@@ -274,6 +280,8 @@ class AdBlockManager(private val context: Context) {
         val remoteBlocked = LinkedHashSet<String>()
         val remoteExceptions = LinkedHashSet<String>()
         val remoteSiteCosmetics = LinkedHashMap<String, LinkedHashSet<String>>()
+        val remoteScopedBlocked = LinkedHashMap<String, LinkedHashSet<String>>()
+        val remotePathRules = LinkedHashMap<String, LinkedHashSet<String>>()
         val succeededSources = mutableListOf<String>()
         val failedSources = mutableListOf<String>()
 
@@ -283,7 +291,9 @@ class AdBlockManager(private val context: Context) {
                     sourceUrl = source.url,
                     blockedOut = remoteBlocked,
                     exceptionsOut = remoteExceptions,
-                    siteCosmeticOut = remoteSiteCosmetics
+                    siteCosmeticOut = remoteSiteCosmetics,
+                    scopedBlockedOut = remoteScopedBlocked,
+                    pathRulesOut = remotePathRules
                 )
             }
             if (result.isSuccess) {
@@ -306,6 +316,8 @@ class AdBlockManager(private val context: Context) {
 
         saveCompiledRemoteRules(remoteBlocked, remoteExceptions)
         saveCompiledCosmeticRules(remoteSiteCosmetics)
+        saveCompiledMapRules(compiledScopedFile, remoteScopedBlocked, "||")
+        saveCompiledMapRules(compiledPathsFile, remotePathRules, "||")
 
         val mergedBlocked = LinkedHashSet<String>(builtInRules.blockedDomains.size + remoteBlocked.size).apply {
             addAll(builtInRules.blockedDomains)
@@ -316,11 +328,15 @@ class AdBlockManager(private val context: Context) {
             addAll(remoteExceptions)
         }
         val mergedSiteCosmetics = mergeSiteCosmetics(builtInRules.siteCosmeticSelectors, remoteSiteCosmetics)
+        val mergedScoped = mergeSiteCosmetics(builtInRules.siteScopedBlockedDomains, remoteScopedBlocked)
+        val mergedPaths = mergeSiteCosmetics(builtInRules.domainPathRules, remotePathRules)
         matcher = AdBlockRuleMatcher(
             blockedDomains = mergedBlocked,
             exceptionDomains = mergedExceptions,
             genericCosmeticSelectors = builtInRules.genericCosmeticSelectors,
-            siteCosmeticSelectors = mergedSiteCosmetics
+            siteCosmeticSelectors = mergedSiteCosmetics,
+            siteScopedBlockedDomains = mergedScoped,
+            domainPathRules = mergedPaths
         )
         siteCosmeticScriptCache.clear()
 
@@ -355,7 +371,9 @@ class AdBlockManager(private val context: Context) {
         sourceUrl: String,
         blockedOut: MutableSet<String>,
         exceptionsOut: MutableSet<String>,
-        siteCosmeticOut: MutableMap<String, LinkedHashSet<String>>
+        siteCosmeticOut: MutableMap<String, LinkedHashSet<String>>,
+        scopedBlockedOut: MutableMap<String, LinkedHashSet<String>>,
+        pathRulesOut: MutableMap<String, LinkedHashSet<String>>
     ) {
         require(sourceUrl.startsWith("https://")) { "HTTPS 필터 주소만 허용됩니다." }
         val connection = (URL(sourceUrl).openConnection() as HttpURLConnection).apply {
@@ -382,6 +400,18 @@ class AdBlockManager(private val context: Context) {
                     val bucket = siteCosmeticOut.getOrPut(domain) { LinkedHashSet() }
                     selectors.forEach { sel ->
                         if (bucket.size < 100) bucket.add(sel)
+                    }
+                }
+                parsed.siteScopedBlockedDomains.forEach { (pageDomain, targets) ->
+                    val bucket = scopedBlockedOut.getOrPut(pageDomain) { LinkedHashSet() }
+                    targets.forEach { target ->
+                        if (bucket.size < 100) bucket.add(target)
+                    }
+                }
+                parsed.domainPathRules.forEach { (host, paths) ->
+                    val bucket = pathRulesOut.getOrPut(host) { LinkedHashSet() }
+                    paths.forEach { path ->
+                        if (bucket.size < 40) bucket.add(path)
                     }
                 }
             }
@@ -446,6 +476,46 @@ class AdBlockManager(private val context: Context) {
         tempFile.renameTo(compiledCosmeticFile)
     }
 
+    private fun saveCompiledMapRules(
+        targetFile: File,
+        rules: Map<String, Set<String>>,
+        separator: String
+    ) {
+        val tempFile = File(cacheDir, "${targetFile.name}.tmp")
+        tempFile.bufferedWriter(Charsets.UTF_8).use { writer ->
+            rules.forEach { (key, values) ->
+                values.forEach { value ->
+                    writer.write(key)
+                    writer.write(separator)
+                    writer.write(value)
+                    writer.newLine()
+                }
+            }
+        }
+        if (targetFile.exists()) {
+            targetFile.delete()
+        }
+        tempFile.renameTo(targetFile)
+    }
+
+    private fun loadCompiledMapRules(
+        sourceFile: File,
+        separator: String
+    ): LinkedHashMap<String, LinkedHashSet<String>> {
+        val result = LinkedHashMap<String, LinkedHashSet<String>>()
+        if (!sourceFile.exists()) return result
+        sourceFile.bufferedReader(Charsets.UTF_8).useLines { lines ->
+            lines.forEach { line ->
+                val sep = line.indexOf(separator)
+                if (sep <= 0 || sep + separator.length >= line.length) return@forEach
+                val key = line.substring(0, sep)
+                val value = line.substring(sep + separator.length)
+                result.getOrPut(key) { LinkedHashSet() }.add(value)
+            }
+        }
+        return result
+    }
+
     private fun mergeSiteCosmetics(
         base: Map<String, Set<String>>,
         extra: Map<String, Set<String>>
@@ -488,7 +558,14 @@ class AdBlockManager(private val context: Context) {
                 }
             }
 
-            if (remoteBlocked.isNotEmpty() || remoteSiteCosmetics.isNotEmpty()) {
+            val remoteScopedBlocked = loadCompiledMapRules(compiledScopedFile, "||")
+            val remotePathRules = loadCompiledMapRules(compiledPathsFile, "||")
+
+            if (remoteBlocked.isNotEmpty() ||
+                remoteSiteCosmetics.isNotEmpty() ||
+                remoteScopedBlocked.isNotEmpty() ||
+                remotePathRules.isNotEmpty()
+            ) {
                 val mergedBlocked = LinkedHashSet<String>(
                     builtInRules.blockedDomains.size + remoteBlocked.size
                 ).apply {
@@ -505,11 +582,21 @@ class AdBlockManager(private val context: Context) {
                     builtInRules.siteCosmeticSelectors,
                     remoteSiteCosmetics
                 )
+                val mergedScoped = mergeSiteCosmetics(
+                    builtInRules.siteScopedBlockedDomains,
+                    remoteScopedBlocked
+                )
+                val mergedPaths = mergeSiteCosmetics(
+                    builtInRules.domainPathRules,
+                    remotePathRules
+                )
                 matcher = AdBlockRuleMatcher(
                     blockedDomains = mergedBlocked,
                     exceptionDomains = mergedExceptions,
                     genericCosmeticSelectors = builtInRules.genericCosmeticSelectors,
-                    siteCosmeticSelectors = mergedSiteCosmetics
+                    siteCosmeticSelectors = mergedSiteCosmetics,
+                    siteScopedBlockedDomains = mergedScoped,
+                    domainPathRules = mergedPaths
                 )
                 siteCosmeticScriptCache.clear()
                 _state.update {
@@ -599,38 +686,119 @@ class AdBlockManager(private val context: Context) {
                     if (!window.__mcOverlayGuardInstalled) {
                       window.__mcOverlayGuardInstalled = true;
                       var seen = typeof WeakSet === 'function' ? new WeakSet() : null;
+                      var curHost = (window.location && window.location.hostname || '').replace(/^www\./, '').toLowerCase();
+                      var dismissWords = /오늘\s*하루\s*보지\s*않기|오늘\s*그만\s*보기|오늘\s*하루\s*열지|24시간\s*(동안\s*)?보지\s*않기|하루\s*동안\s*보지\s*않기|다시\s*보지\s*않기|일주일\s*동안\s*보지\s*않기/;
+                      var adTokenRe = /(^|[-_])(ad|ads|adv|banner|popup|pop|floating|float|sticky|mobon|adfit|criteo|taboola|mgid|dable|tenping|coupang|sponsor)($|[-_0-9])/i;
+                      var hasExternalLink = function(el) {
+                        var anchors = el.tagName === 'A' ? [el] : el.querySelectorAll('a[href]');
+                        for (var i = 0; i < anchors.length && i < 12; i++) {
+                          var a = anchors[i];
+                          var href = (a.getAttribute('href') || '').trim();
+                          if (!href) continue;
+                          var tgt = (a.getAttribute('target') || '').toLowerCase();
+                          if (tgt === '_blank' && href.indexOf('http') === 0) return true;
+                          if (href.indexOf('http') === 0 && curHost) {
+                            var m = href.match(/^https?:\/\/([^\/:?#]+)/i);
+                            if (m && m[1]) {
+                              var h = m[1].replace(/^www\./, '').toLowerCase();
+                              if (h !== curHost && !h.endsWith('.' + curHost) && !curHost.endsWith('.' + h)) {
+                                return true;
+                              }
+                            }
+                          }
+                        }
+                        return false;
+                      };
+                      var hideNode = function(el) {
+                        el.style.setProperty('display', 'none', 'important');
+                        el.style.setProperty('visibility', 'hidden', 'important');
+                        el.style.setProperty('pointer-events', 'none', 'important');
+                        if (document.body && window.getComputedStyle(document.body).overflow === 'hidden') {
+                          document.body.style.setProperty('overflow', 'auto', 'important');
+                        }
+                      };
                       var inspectEl = function(el, vw, vh) {
                         if (!el || el.nodeType !== 1 || el.id === 'mc-adblock-style') return;
                         if (seen && seen.has(el)) return;
                         var tag = el.tagName;
-                        if (tag !== 'DIV' && tag !== 'A' && tag !== 'SECTION' && tag !== 'ASIDE') return;
+                        if (tag !== 'DIV' && tag !== 'A' && tag !== 'SECTION' && tag !== 'ASIDE' && tag !== 'IFRAME') return;
                         if (seen) seen.add(el);
-                        if (el.childElementCount > 2) return;
-                        var fc = el.firstChild;
-                        if (fc && fc.nodeType === 3 && fc.nodeValue && fc.nodeValue.trim().length > 0) return;
-                        if ((el.textContent || '').trim().length > 0) return;
-                        if (el.childElementCount > 0 && el.querySelector('input,textarea,button,video,img,canvas,svg,iframe')) return;
                         var st = window.getComputedStyle(el);
-                        if (!st) return;
-                        if (st.position !== 'fixed' && st.position !== 'absolute') return;
-                        var z = parseInt(st.zIndex, 10);
-                        if (isNaN(z) || z < 900) return;
-                        var op = parseFloat(st.opacity);
-                        var bg = st.backgroundColor || '';
-                        var isTransparent = (op === 0) || (bg === 'rgba(0, 0, 0, 0)' || bg === 'transparent');
-                        if (!isTransparent) return;
+                        if (!st || st.display === 'none' || st.visibility === 'hidden') return;
+                        var pos = st.position;
+                        if (pos !== 'fixed' && pos !== 'absolute' && pos !== 'sticky') return;
                         var rect = el.getBoundingClientRect();
-                        if (rect.width >= vw * 0.45 && rect.height >= vh * 0.45) {
-                          el.style.setProperty('display', 'none', 'important');
-                          el.style.setProperty('pointer-events', 'none', 'important');
+                        if (rect.width < 32 || rect.height < 32) return;
+                        var z = parseInt(st.zIndex, 10);
+                        var hasFormInput = !!el.querySelector('input[type="text"],input[type="password"],input[type="email"],input[type="search"],input[type="tel"],textarea,select');
+                        var hasVideo = !!el.querySelector('video');
+                        var rawText = (el.textContent || '').trim();
+
+                        // 1) 투명 전체화면 클릭재킹 오버레이 제거
+                        if (pos !== 'sticky' && !isNaN(z) && z >= 900 && el.childElementCount <= 2 && rawText.length === 0) {
+                          if (el.childElementCount === 0 || !el.querySelector('input,textarea,button,video,img,canvas,svg,iframe')) {
+                            var op = parseFloat(st.opacity);
+                            var bg = st.backgroundColor || '';
+                            if ((op === 0 || bg === 'rgba(0, 0, 0, 0)' || bg === 'transparent') &&
+                                rect.width >= vw * 0.45 && rect.height >= vh * 0.45) {
+                              hideNode(el);
+                              return;
+                            }
+                          }
+                        }
+
+                        if (hasFormInput || hasVideo) return;
+
+                        // 2) 한국형 '오늘 하루 보지 않기' 레이어 팝업 또는 이미지 중심 광고 모달 제거
+                        var idClass = ((el.id || '') + ' ' + (typeof el.className === 'string' ? el.className : '')).toLowerCase();
+                        var hasVisualAd = !!el.querySelector('img,iframe,picture,canvas,ins');
+                        var extLink = hasExternalLink(el);
+                        if (pos !== 'sticky' && rawText.length < 220 && dismissWords.test(rawText) && (hasVisualAd || extLink)) {
+                          hideNode(el);
+                          return;
+                        }
+                        if (pos === 'fixed' && !isNaN(z) && z >= 100 && rawText.length <= 40 && extLink && hasVisualAd) {
+                          var mainImg = el.querySelector('img,iframe');
+                          if (mainImg) {
+                            var ir = mainImg.getBoundingClientRect();
+                            if (ir.width * ir.height >= rect.width * rect.height * 0.4) {
+                              hideNode(el);
+                              return;
+                            }
+                          }
+                        }
+
+                        // 3) 상·하단 고정 플로팅 배너 광고 제거 (정상 헤더·내비게이션 제외)
+                        var isEdgePinned = (rect.top <= 16) || (rect.bottom >= vh - 16);
+                        if ((pos === 'fixed' || pos === 'sticky') && isEdgePinned &&
+                            rect.height >= 36 && rect.height <= 185 && rect.width >= vw * 0.5) {
+                          var role = (el.getAttribute('role') || '').toLowerCase();
+                          if (role === 'navigation' || role === 'banner' || el.querySelector('nav,header')) return;
+                          var navLinks = el.querySelectorAll('a');
+                          if (navLinks.length >= 4 && !adTokenRe.test(idClass)) return;
+                          if (rawText.length <= 45 && hasVisualAd && (extLink || adTokenRe.test(idClass))) {
+                            hideNode(el);
+                            return;
+                          }
                         }
                       };
                       var sweepList = function(list) {
                         var vw = window.innerWidth || 0;
                         var vh = window.innerHeight || 0;
                         if (vw < 100 || vh < 100) return;
-                        for (var i = 0; i < list.length; i++) {
+                        var maxCount = Math.min(list.length, 60);
+                        for (var i = 0; i < maxCount; i++) {
                           inspectEl(list[i], vw, vh);
+                        }
+                      };
+                      var sweepPopupCandidates = function() {
+                        var vw = window.innerWidth || 0;
+                        var vh = window.innerHeight || 0;
+                        if (vw < 100 || vh < 100) return;
+                        var candidates = document.querySelectorAll('[id*="pop"],[class*="pop"],[id*="banner"],[class*="banner"],[id*="float"],[class*="float"],[id*="layer"],[class*="layer"],[style*="fixed"]');
+                        var maxCount = Math.min(candidates.length, 45);
+                        for (var i = 0; i < maxCount; i++) {
+                          inspectEl(candidates[i], vw, vh);
                         }
                       };
                       var sweepMediaOverlays = function() {
@@ -638,7 +806,6 @@ class AdBlockManager(private val context: Context) {
                         var mediaNodes = document.querySelectorAll('video, iframe');
                         if (!mediaNodes || mediaNodes.length === 0) return;
                         var limit = Math.min(mediaNodes.length, 12);
-                        var curHost = (window.location && window.location.hostname) || '';
                         for (var i = 0; i < limit; i++) {
                           var m = mediaNodes[i];
                           var mr = m.getBoundingClientRect();
@@ -675,8 +842,7 @@ class AdBlockManager(private val context: Context) {
                             var z = parseInt(st.zIndex, 10);
                             var isHighTransparentCover = isPos && isTrans && !isNaN(z) && z >= 900;
                             if (isExtBlankAnchor || isHighTransparentCover) {
-                              topEl.style.setProperty('display', 'none', 'important');
-                              topEl.style.setProperty('pointer-events', 'none', 'important');
+                              hideNode(topEl);
                             }
                           }
                         }
@@ -685,16 +851,18 @@ class AdBlockManager(private val context: Context) {
                         if (typeof window.requestIdleCallback === 'function') {
                           window.requestIdleCallback(fn, { timeout: 800 });
                         } else {
-                          window.setTimeout(fn, 500);
+                          window.setTimeout(fn, 400);
                         }
                       };
+                      var runFullSweep = function() {
+                        if (!document.body) return;
+                        sweepList(document.body.children);
+                        sweepPopupCandidates();
+                        sweepMediaOverlays();
+                      };
                       if (document.body) {
-                        scheduleIdle(function() {
-                          if (document.body) {
-                            sweepList(document.body.children);
-                            sweepMediaOverlays();
-                          }
-                        });
+                        scheduleIdle(runFullSweep);
+                        window.setTimeout(function() { scheduleIdle(runFullSweep); }, 950);
                       }
                       var pending = [];
                       var scheduled = false;
@@ -703,7 +871,7 @@ class AdBlockManager(private val context: Context) {
                           var added = mutations[m].addedNodes;
                           for (var j = 0; j < added.length; j++) {
                             var n = added[j];
-                            if (n && n.nodeType === 1 && n.childElementCount <= 2 && pending.length < 40) {
+                            if (n && n.nodeType === 1 && pending.length < 40) {
                               pending.push(n);
                             }
                           }
@@ -735,6 +903,14 @@ class AdBlockManager(private val context: Context) {
             RemoteFilterSource(
                 name = "List-KR",
                 url = "https://cdn.jsdelivr.net/gh/List-KR/List-KR@latest/filter-AdGuard.txt"
+            ),
+            RemoteFilterSource(
+                name = "AdGuard Mobile",
+                url = "https://filters.adtidy.org/extension/ublock/filters/11.txt"
+            ),
+            RemoteFilterSource(
+                name = "AdGuard Popups",
+                url = "https://filters.adtidy.org/extension/ublock/filters/19.txt"
             )
         )
     }
