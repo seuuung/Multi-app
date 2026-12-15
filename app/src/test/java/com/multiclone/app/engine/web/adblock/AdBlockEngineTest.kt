@@ -242,8 +242,91 @@ class AdBlockEngineTest {
         val script = AdBlockManager.buildCosmeticInjectionScript(selectors)
         assertTrue(script.contains("mc-adblock-style"))
         assertTrue(script.contains("mcOverlayGuardInstalled"))
+        assertTrue(script.contains("sweepMediaOverlays"))
+        assertTrue(script.contains("elementsFromPoint"))
         assertTrue(script.contains("subtree: false"))
         assertTrue(script.contains("requestIdleCallback"))
+    }
+
+    @Test
+    fun blocksDisguisedAnchorClickjackingAndSuspiciousCrossSiteAdRedirects() {
+        val matcher = AdBlockRuleMatcher(
+            blockedDomains = setOf("popads.net"),
+            exceptionDomains = emptySet()
+        )
+
+        // 1. 앵커 클릭(isFromAnchorLink=true)으로 위장했지만 실제 hitExtra 도메인이 다른 JS 클릭재킹 차단
+        assertTrue(
+            matcher.shouldBlockPopup(
+                targetUrl = "https://rotating-landing-99.xyz/offer",
+                pageUrl = "https://video-site.com/watch/123",
+                isUserGesture = true,
+                isFromAnchorLink = true,
+                enabled = true,
+                userAllowlistedHosts = emptySet(),
+                anchorExtraUrl = "https://video-site.com/watch/123"
+            )
+        )
+        assertFalse(
+            matcher.isVerifiedAnchorForMainLoad(
+                targetUrl = "https://rotating-landing-99.xyz/offer",
+                pageUrl = "https://video-site.com/watch/123",
+                isFromAnchorLink = true,
+                anchorExtraUrl = "javascript:void(0)"
+            )
+        )
+
+        // 2. 타 도메인 광고 중계 쿼리/경로(zoneid, /afu.php) 팝업 및 302 리다이렉트 차단
+        assertTrue(
+            matcher.shouldBlockPopup(
+                targetUrl = "https://new-rotator.top/afu.php?zoneid=778899",
+                pageUrl = "https://video-site.com/watch/123",
+                isUserGesture = true,
+                isFromAnchorLink = true,
+                enabled = true,
+                userAllowlistedHosts = emptySet(),
+                anchorExtraUrl = "https://new-rotator.top/afu.php?zoneid=778899"
+            )
+        )
+        assertTrue(
+            matcher.shouldBlockNavigation(
+                targetUrl = "https://new-rotator.top/redirect?clickid=abc123",
+                pageUrl = "https://video-site.com/watch/123",
+                enabled = true,
+                userAllowlistedHosts = emptySet(),
+                isRedirect = true
+            )
+        )
+
+        // 3. 실제 도메인이 일치하는 정상 외부 <a> 링크와 동일 사이트 302 리다이렉트는 허용
+        assertFalse(
+            matcher.shouldBlockPopup(
+                targetUrl = "https://docs.example.org/guide",
+                pageUrl = "https://video-site.com/watch/123",
+                isUserGesture = true,
+                isFromAnchorLink = true,
+                enabled = true,
+                userAllowlistedHosts = emptySet(),
+                anchorExtraUrl = "https://docs.example.org/guide"
+            )
+        )
+        assertTrue(
+            matcher.isVerifiedAnchorForMainLoad(
+                targetUrl = "https://docs.example.org/guide",
+                pageUrl = "https://video-site.com/watch/123",
+                isFromAnchorLink = true,
+                anchorExtraUrl = "https://docs.example.org/guide"
+            )
+        )
+        assertFalse(
+            matcher.shouldBlockNavigation(
+                targetUrl = "https://cdn.video-site.com/watch?zoneid=1",
+                pageUrl = "https://video-site.com/watch/123",
+                enabled = true,
+                userAllowlistedHosts = emptySet(),
+                isRedirect = true
+            )
+        )
     }
 
     @Test

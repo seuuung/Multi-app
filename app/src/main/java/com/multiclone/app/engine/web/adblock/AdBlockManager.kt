@@ -145,13 +145,18 @@ class AdBlockManager(private val context: Context) {
         )
     }
 
-    fun shouldBlockNavigation(targetUrl: String, pageUrl: String?): Boolean {
+    fun shouldBlockNavigation(
+        targetUrl: String,
+        pageUrl: String?,
+        isRedirect: Boolean = false
+    ): Boolean {
         val currentState = _state.value
         return matcher.shouldBlockNavigation(
             targetUrl = targetUrl,
             pageUrl = pageUrl,
             enabled = currentState.enabled,
-            userAllowlistedHosts = currentState.allowlistedHosts
+            userAllowlistedHosts = currentState.allowlistedHosts,
+            isRedirect = isRedirect
         )
     }
 
@@ -159,7 +164,8 @@ class AdBlockManager(private val context: Context) {
         targetUrl: String,
         pageUrl: String?,
         isUserGesture: Boolean,
-        isFromAnchorLink: Boolean
+        isFromAnchorLink: Boolean,
+        anchorExtraUrl: String? = null
     ): Boolean {
         val currentState = _state.value
         return matcher.shouldBlockPopup(
@@ -168,7 +174,22 @@ class AdBlockManager(private val context: Context) {
             isUserGesture = isUserGesture,
             isFromAnchorLink = isFromAnchorLink,
             enabled = currentState.enabled,
-            userAllowlistedHosts = currentState.allowlistedHosts
+            userAllowlistedHosts = currentState.allowlistedHosts,
+            anchorExtraUrl = anchorExtraUrl
+        )
+    }
+
+    fun isVerifiedAnchorForMainLoad(
+        targetUrl: String,
+        pageUrl: String?,
+        isFromAnchorLink: Boolean,
+        anchorExtraUrl: String?
+    ): Boolean {
+        return matcher.isVerifiedAnchorForMainLoad(
+            targetUrl = targetUrl,
+            pageUrl = pageUrl,
+            isFromAnchorLink = isFromAnchorLink,
+            anchorExtraUrl = anchorExtraUrl
         )
     }
 
@@ -612,6 +633,54 @@ class AdBlockManager(private val context: Context) {
                           inspectEl(list[i], vw, vh);
                         }
                       };
+                      var sweepMediaOverlays = function() {
+                        if (typeof document.elementsFromPoint !== 'function') return;
+                        var mediaNodes = document.querySelectorAll('video, iframe');
+                        if (!mediaNodes || mediaNodes.length === 0) return;
+                        var limit = Math.min(mediaNodes.length, 12);
+                        var curHost = (window.location && window.location.hostname) || '';
+                        for (var i = 0; i < limit; i++) {
+                          var m = mediaNodes[i];
+                          var mr = m.getBoundingClientRect();
+                          if (mr.width < 160 || mr.height < 90) continue;
+                          var cx = mr.left + mr.width * 0.5;
+                          var cy = mr.top + mr.height * 0.5;
+                          if (cx < 0 || cy < 0 || cx > (window.innerWidth || 0) || cy > (window.innerHeight || 0)) continue;
+                          var stack = document.elementsFromPoint(cx, cy);
+                          for (var k = 0; k < stack.length; k++) {
+                            var topEl = stack[k];
+                            if (topEl === m || topEl.contains(m)) break;
+                            if (topEl.id === 'mc-adblock-style') continue;
+                            var tag = topEl.tagName;
+                            if (tag !== 'A' && tag !== 'DIV' && tag !== 'SPAN' && tag !== 'SECTION') continue;
+                            if ((topEl.textContent || '').trim().length > 0) continue;
+                            if (topEl.childElementCount > 2) continue;
+                            if (topEl.childElementCount > 0 && topEl.querySelector('button,input,textarea,video,img,svg,canvas,iframe')) continue;
+                            var er = topEl.getBoundingClientRect();
+                            if (er.width < mr.width * 0.6 || er.height < mr.height * 0.6) continue;
+                            var st = window.getComputedStyle(topEl);
+                            if (!st) continue;
+                            var isPos = (st.position === 'fixed' || st.position === 'absolute');
+                            var op = parseFloat(st.opacity);
+                            var bg = st.backgroundColor || '';
+                            var isTrans = (op === 0) || (bg === 'rgba(0, 0, 0, 0)' || bg === 'transparent');
+                            var isExtBlankAnchor = false;
+                            if (tag === 'A') {
+                              var href = topEl.getAttribute('href') || '';
+                              var tgt = (topEl.getAttribute('target') || '').toLowerCase();
+                              if (href && (tgt === '_blank' || (href.indexOf('http') === 0 && curHost && href.indexOf(curHost) < 0))) {
+                                isExtBlankAnchor = true;
+                              }
+                            }
+                            var z = parseInt(st.zIndex, 10);
+                            var isHighTransparentCover = isPos && isTrans && !isNaN(z) && z >= 900;
+                            if (isExtBlankAnchor || isHighTransparentCover) {
+                              topEl.style.setProperty('display', 'none', 'important');
+                              topEl.style.setProperty('pointer-events', 'none', 'important');
+                            }
+                          }
+                        }
+                      };
                       var scheduleIdle = function(fn) {
                         if (typeof window.requestIdleCallback === 'function') {
                           window.requestIdleCallback(fn, { timeout: 800 });
@@ -621,7 +690,10 @@ class AdBlockManager(private val context: Context) {
                       };
                       if (document.body) {
                         scheduleIdle(function() {
-                          if (document.body) sweepList(document.body.children);
+                          if (document.body) {
+                            sweepList(document.body.children);
+                            sweepMediaOverlays();
+                          }
                         });
                       }
                       var pending = [];
@@ -643,6 +715,7 @@ class AdBlockManager(private val context: Context) {
                           var batch = pending;
                           pending = [];
                           sweepList(batch);
+                          sweepMediaOverlays();
                         });
                       });
                       if (document.body) {

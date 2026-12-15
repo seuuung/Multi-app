@@ -177,6 +177,7 @@ class WebProfileActivity : FragmentActivity(), PurgeableWebWindow {
     private var latestVisitedUrl: String? = null
     private var latestScrollX: Int = 0
     private var latestScrollY: Int = 0
+    private var lastDirectUserNavAtMs: Long = 0L
     private var isAwaitingInitialScrollRestore: Boolean = false
     private var isRestoringInitialSession: Boolean = false
     private var isNavigatingViaFallback: Boolean = false
@@ -663,6 +664,7 @@ class WebProfileActivity : FragmentActivity(), PurgeableWebWindow {
         val submitAddress: () -> Unit = {
             val resolved = WebUrlResolver.resolveInput(addressField.text)
             if (resolved != null) {
+                lastDirectUserNavAtMs = SystemClock.elapsedRealtime()
                 isAwaitingInitialScrollRestore = false
                 isNavigatingViaFallback = false
                 pendingClearHistoryAfterFallback = false
@@ -682,6 +684,7 @@ class WebProfileActivity : FragmentActivity(), PurgeableWebWindow {
         }
 
         val navigateToProfileHome: () -> Unit = {
+            lastDirectUserNavAtMs = SystemClock.elapsedRealtime()
             isAwaitingInitialScrollRestore = false
             isNavigatingViaFallback = false
             pendingClearHistoryAfterFallback = false
@@ -815,6 +818,14 @@ class WebProfileActivity : FragmentActivity(), PurgeableWebWindow {
                         ?.let { it.scrollX to it.scrollY }
                     var userTouchedScroll = false
                     var initialLoadFinished = false
+                    var lastCommittedUrl: String? = factoryInitialUrl
+                    var lastCommittedHost: String? = AdBlockFilterParser.extractHost(factoryInitialUrl)
+                    var navAttemptFromHost: String? = null
+                    var navAttemptStartedAtMs = 0L
+                    var pendingBlankAdLandingCheck: Runnable? = null
+                    var lastAutoRecoveredUrl: String? = null
+                    var lastAutoRecoveredAtMs = 0L
+                    lastDirectUserNavAtMs = SystemClock.elapsedRealtime()
                     historyFallbackNavigator.clear()
                     isNavigatingViaFallback = false
                     pendingClearHistoryAfterFallback = false
@@ -950,6 +961,29 @@ class WebProfileActivity : FragmentActivity(), PurgeableWebWindow {
                         webViewClient = object : WebViewClient() {
                             var lastInjectedCosmeticUrl: String? = null
 
+                            private fun cancelBlankAdLandingCheck(targetView: WebView?) {
+                                pendingBlankAdLandingCheck?.let { targetView?.removeCallbacks(it) }
+                                pendingBlankAdLandingCheck = null
+                            }
+
+                            private fun recoverFromBlankAdLanding(targetView: WebView, badUrl: String?) {
+                                val now = SystemClock.elapsedRealtime()
+                                if (!badUrl.isNullOrBlank() &&
+                                    badUrl == lastAutoRecoveredUrl &&
+                                    now - lastAutoRecoveredAtMs < 5_000L
+                                ) {
+                                    return
+                                }
+                                lastAutoRecoveredUrl = badUrl
+                                lastAutoRecoveredAtMs = now
+                                recordBlockedAd(targetView)
+                                targetView.stopLoading()
+                                if (targetView.canGoBack()) {
+                                    pendingNativeHistoryStep = true
+                                    targetView.goBack()
+                                }
+                            }
+
                             override fun shouldInterceptRequest(
                                 view: WebView?,
                                 request: WebResourceRequest?
@@ -974,11 +1008,13 @@ class WebProfileActivity : FragmentActivity(), PurgeableWebWindow {
                                 val targetUri = request?.url ?: return false
                                 val targetUrl = targetUri.toString()
                                 val scheme = targetUri.scheme?.lowercase() ?: return false
+                                val isRedirect = request.isRedirect
                                 if (scheme == "intent") {
                                     val fallback = WebChromeCompatHelper.extractIntentFallbackUrl(targetUrl)
                                     if (fallback != null && !adBlockManager.shouldBlockNavigation(
                                             targetUrl = fallback,
-                                            pageUrl = currentPageUrlForAdBlock
+                                            pageUrl = currentPageUrlForAdBlock,
+                                            isRedirect = isRedirect
                                         )
                                     ) {
                                         view?.loadUrl(fallback)
@@ -990,11 +1026,27 @@ class WebProfileActivity : FragmentActivity(), PurgeableWebWindow {
                                 }
                                 if (adBlockManager.shouldBlockNavigation(
                                         targetUrl = targetUrl,
-                                        pageUrl = currentPageUrlForAdBlock
+                                        pageUrl = currentPageUrlForAdBlock,
+                                        isRedirect = isRedirect
                                     )
                                 ) {
                                     recordBlockedAd(view)
+                                    // 1차 중계 호스트로 넘어간 직후 302 리다이렉트가 차단되면 하얀 화면에 멈추지 않게 즉시 복귀
+                                    if (isRedirect && view != null) {
+                                        val now = SystemClock.elapsedRealtime()
+                                        val currentViewUrl = view.url
+                                        val departedFromCommitted = !currentViewUrl.isNullOrBlank() &&
+                                            currentViewUrl != lastCommittedUrl &&
+                                            now - navAttemptStartedAtMs <= 8_000L
+                                        if (departedFromCommitted && view.canGoBack()) {
+                                            view.post { recoverFromBlankAdLanding(view, currentViewUrl) }
+                                        }
+                                    }
                                     return true
+                                }
+                                if (request.isForMainFrame && !isRedirect) {
+                                    navAttemptFromHost = lastCommittedHost
+                                    navAttemptStartedAtMs = SystemClock.elapsedRealtime()
                                 }
                                 return false
                             }
@@ -1018,6 +1070,7 @@ class WebProfileActivity : FragmentActivity(), PurgeableWebWindow {
                             }
 
                             override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
+                                cancelBlankAdLandingCheck(view)
                                 isLoadingState.value = true
                                 lastInjectedCosmeticUrl = null
                                 resetBlockedAdsCount()
@@ -1104,6 +1157,47 @@ class WebProfileActivity : FragmentActivity(), PurgeableWebWindow {
                                     }
                                 }
 
+                                // 타 도메인 광고 중계 페이지에서 광고만 차단되어 완전 백지가 된 경우 자동 복귀
+                                val finishedHost = AdBlockFilterParser.extractHost(url)
+                                val now = SystemClock.elapsedRealtime()
+                                val fromHost = navAttemptFromHost
+                                val shouldCheckBlankAdLanding = view != null &&
+                                    !url.isNullOrBlank() &&
+                                    isAllowedWebUrl(url) &&
+                                    finishedHost != null &&
+                                    fromHost != null &&
+                                    !AdBlockRuleMatcher.isSameSiteDomain(fromHost, finishedHost) &&
+                                    !AdBlockRuleMatcher.isLegitimateAuthHost(finishedHost) &&
+                                    adBlockManager.isEnabled() &&
+                                    !isCurrentPageAllowlistedForAdBlock &&
+                                    view.canGoBack() &&
+                                    now - lastDirectUserNavAtMs > 5_000L &&
+                                    now - navAttemptStartedAtMs <= 8_000L &&
+                                    (blockedAdsAtomic.get() > 0 ||
+                                        AdBlockRuleMatcher.isSuspiciousAdRedirectUrl(url, lastCommittedUrl))
+
+                                if (shouldCheckBlankAdLanding && view != null) {
+                                    val expectedUrl = url
+                                    cancelBlankAdLandingCheck(view)
+                                    val checkTask = Runnable {
+                                        if (!view.isAttachedToWindow || view.url != expectedUrl) return@Runnable
+                                        view.evaluateJavascript(BLANK_PAGE_CHECK_JS) { raw ->
+                                            val result = raw?.trim('"')
+                                            if (result == "BLANK" && view.url == expectedUrl) {
+                                                recoverFromBlankAdLanding(view, expectedUrl)
+                                            } else if (view.url == expectedUrl) {
+                                                lastCommittedUrl = expectedUrl
+                                                lastCommittedHost = finishedHost
+                                            }
+                                        }
+                                    }
+                                    pendingBlankAdLandingCheck = checkTask
+                                    view.postDelayed(checkTask, 300L)
+                                } else if (!url.isNullOrBlank() && isAllowedWebUrl(url) && finishedHost != null) {
+                                    lastCommittedUrl = url
+                                    lastCommittedHost = finishedHost
+                                }
+
                                 if (view != null && pendingRestoreScroll != null) {
                                     applyPendingScrollRestore(view, finalPass = true)
                                 } else {
@@ -1128,29 +1222,34 @@ class WebProfileActivity : FragmentActivity(), PurgeableWebWindow {
                                 resultMsg: Message?
                             ): Boolean {
                                 val parentView = view ?: return false
-                                val hitType = parentView.hitTestResult.type
+                                val hitResult = parentView.hitTestResult
+                                val hitType = hitResult.type
+                                val hitExtra = hitResult.extra
                                 val isFromAnchorLink =
                                     hitType == WebView.HitTestResult.SRC_ANCHOR_TYPE ||
                                         hitType == WebView.HitTestResult.SRC_IMAGE_ANCHOR_TYPE
+                                val parentPageSnapshot = currentPageUrlForAdBlock
+                                val popupCreatedAtMs = SystemClock.elapsedRealtime()
 
                                 // 사용자 클릭 없는 자동 팝업은 즉시 차단
                                 if (!isUserGesture &&
                                     adBlockManager.isEnabled() &&
-                                    !adBlockManager.isSiteAllowlisted(currentPageUrlForAdBlock)
+                                    !adBlockManager.isSiteAllowlisted(parentPageSnapshot)
                                 ) {
-                                    parentView.post { blockedAdsCount++ }
+                                    recordBlockedAd(parentView)
                                     return false
                                 }
 
                                 val transport = resultMsg?.obj as? WebView.WebViewTransport
                                     ?: return false
 
-                                // 동일 격리 프로필의 자식 WebView를 생성해 광고 팝언더는 선차단하고,
+                                // 동일 격리 프로필의 자식 WebView를 생성해 광고 팝언더·위장 앵커 클릭재킹은 선차단하고,
                                 // 정상 OAuth/로그인 팝업은 window.opener를 유지한 채 오버레이로 엽니다.
                                 var popupShown = false
                                 var destroyed = false
+                                val popupBlockedAds = java.util.concurrent.atomic.AtomicInteger(0)
                                 val childPopupPageUrl =
-                                    java.util.concurrent.atomic.AtomicReference(currentPageUrlForAdBlock)
+                                    java.util.concurrent.atomic.AtomicReference(parentPageSnapshot)
                                 val childPopupView = WebView(ctx).apply {
                                     layoutParams = ViewGroup.LayoutParams(
                                         ViewGroup.LayoutParams.MATCH_PARENT,
@@ -1177,14 +1276,68 @@ class WebProfileActivity : FragmentActivity(), PurgeableWebWindow {
                                     }
                                 }
 
+                                val closeBlockedPopup: () -> Unit = {
+                                    recordBlockedAd(parentView)
+                                    parentView.removeCallbacks(cleanupIfUnused)
+                                    if (popupShown) {
+                                        destroyed = true
+                                        parentView.post { dismissPopupOverlay() }
+                                    } else {
+                                        cleanupIfUnused.run()
+                                    }
+                                }
+
+                                fun evaluateInitialPopupNavigation(popupUrl: String): Boolean {
+                                    if (popupUrl.isBlank() || popupUrl.equals("about:blank", ignoreCase = true)) {
+                                        // about:blank 선오픈 후 JS로 실제 URL을 주입하는 팝언더 대비: 아직 오버레이를 띄우지 않고 대기
+                                        return false
+                                    }
+                                    val blocked = !isAllowedWebUrl(popupUrl) ||
+                                        adBlockManager.shouldBlockPopup(
+                                            targetUrl = popupUrl,
+                                            pageUrl = parentPageSnapshot,
+                                            isUserGesture = isUserGesture,
+                                            isFromAnchorLink = isFromAnchorLink,
+                                            anchorExtraUrl = hitExtra.orEmpty()
+                                        )
+                                    if (blocked) {
+                                        closeBlockedPopup()
+                                        return true
+                                    }
+                                    if (adBlockManager.isVerifiedAnchorForMainLoad(
+                                            targetUrl = popupUrl,
+                                            pageUrl = parentPageSnapshot,
+                                            isFromAnchorLink = isFromAnchorLink,
+                                            anchorExtraUrl = hitExtra.orEmpty()
+                                        )
+                                    ) {
+                                        parentView.post { parentView.loadUrl(popupUrl) }
+                                        parentView.removeCallbacks(cleanupIfUnused)
+                                        cleanupIfUnused.run()
+                                        return true
+                                    }
+                                    // 정상 window.open() 팝업(OAuth/로그인/동일 사이트 창): window.opener 유지
+                                    popupShown = true
+                                    childPopupPageUrl.set(popupUrl)
+                                    parentView.removeCallbacks(cleanupIfUnused)
+                                    parentView.post {
+                                        dismissPopupOverlay()
+                                        activeChildPopupWebView = childPopupView
+                                        popupOverlayUrl = popupUrl
+                                        popupOverlayWebView = childPopupView
+                                    }
+                                    return false
+                                }
+
                                 childPopupView.webViewClient = object : WebViewClient() {
                                     override fun shouldInterceptRequest(
                                         popupView: WebView?,
                                         request: WebResourceRequest?
                                     ): WebResourceResponse? {
                                         val reqUrl = request?.url?.toString() ?: return null
-                                        val activePage = childPopupPageUrl.get() ?: currentPageUrlForAdBlock
+                                        val activePage = childPopupPageUrl.get() ?: parentPageSnapshot
                                         if (adBlockManager.shouldBlock(reqUrl, activePage, request.isForMainFrame)) {
+                                            popupBlockedAds.incrementAndGet()
                                             recordBlockedAd(parentView)
                                             return adBlockManager.createEmptyBlockedResponse()
                                         }
@@ -1197,41 +1350,39 @@ class WebProfileActivity : FragmentActivity(), PurgeableWebWindow {
                                     ): Boolean {
                                         val popupUrl = request?.url?.toString().orEmpty()
                                         if (!popupShown) {
-                                            val blocked = !isAllowedWebUrl(popupUrl) ||
-                                                adBlockManager.shouldBlockPopup(
-                                                    targetUrl = popupUrl,
-                                                    pageUrl = currentPageUrlForAdBlock,
-                                                    isUserGesture = isUserGesture,
-                                                    isFromAnchorLink = isFromAnchorLink
-                                                )
-                                            if (blocked) {
-                                                parentView.post { blockedAdsCount++ }
-                                                parentView.removeCallbacks(cleanupIfUnused)
-                                                cleanupIfUnused.run()
-                                                return true
-                                            }
-                                            if (isFromAnchorLink) {
-                                                parentView.post { parentView.loadUrl(popupUrl) }
-                                                parentView.removeCallbacks(cleanupIfUnused)
-                                                cleanupIfUnused.run()
-                                                return true
-                                            }
-                                            // 정상 window.open() 팝업(OAuth/로그인/동일 사이트 창): window.opener 유지
-                                            popupShown = true
-                                            childPopupPageUrl.set(popupUrl)
-                                            parentView.removeCallbacks(cleanupIfUnused)
-                                            parentView.post {
-                                                dismissPopupOverlay()
-                                                activeChildPopupWebView = childPopupView
-                                                popupOverlayUrl = popupUrl
-                                                popupOverlayWebView = childPopupView
-                                            }
-                                            return false
+                                            return evaluateInitialPopupNavigation(popupUrl)
                                         }
 
-                                        if (!isAllowedWebUrl(popupUrl)) return true
-                                        if (adBlockManager.shouldBlockNavigation(popupUrl, popupOverlayUrl)) {
-                                            parentView.post { blockedAdsCount++ }
+                                        if (!isAllowedWebUrl(popupUrl)) {
+                                            if (SystemClock.elapsedRealtime() - popupCreatedAtMs <= 4_000L) {
+                                                closeBlockedPopup()
+                                            }
+                                            return true
+                                        }
+                                        val isRedirect = request?.isRedirect == true
+                                        val blockedByRule = adBlockManager.shouldBlockNavigation(
+                                            targetUrl = popupUrl,
+                                            pageUrl = popupOverlayUrl.ifBlank { parentPageSnapshot },
+                                            isRedirect = isRedirect
+                                        )
+                                        // 팝업이 동일 사이트 중계로 열린 직후(4초 이내) 비인증 타 도메인으로 302 리다이렉트되면 팝언더로 간주해 즉시 닫음
+                                        val targetHost = AdBlockFilterParser.extractHost(popupUrl)
+                                        val parentHost = AdBlockFilterParser.extractHost(parentPageSnapshot)
+                                        val isEarlyCrossSiteRedirect = isRedirect &&
+                                            SystemClock.elapsedRealtime() - popupCreatedAtMs <= 4_000L &&
+                                            adBlockManager.isEnabled() &&
+                                            !adBlockManager.isSiteAllowlisted(parentPageSnapshot) &&
+                                            targetHost != null &&
+                                            parentHost != null &&
+                                            !AdBlockRuleMatcher.isSameSiteDomain(parentHost, targetHost) &&
+                                            !AdBlockRuleMatcher.isLegitimateAuthHost(targetHost)
+
+                                        if (blockedByRule || isEarlyCrossSiteRedirect) {
+                                            if (SystemClock.elapsedRealtime() - popupCreatedAtMs <= 4_000L) {
+                                                closeBlockedPopup()
+                                            } else {
+                                                recordBlockedAd(parentView)
+                                            }
                                             return true
                                         }
                                         return false
@@ -1242,16 +1393,53 @@ class WebProfileActivity : FragmentActivity(), PurgeableWebWindow {
                                         url: String?,
                                         favicon: Bitmap?
                                     ) {
-                                        if (!url.isNullOrBlank() && isAllowedWebUrl(url)) {
-                                            childPopupPageUrl.set(url)
-                                            popupOverlayUrl = url
+                                        if (destroyed) return
+                                        val startedUrl = url.orEmpty()
+                                        if (!popupShown) {
+                                            if (evaluateInitialPopupNavigation(startedUrl)) {
+                                                popupView?.stopLoading()
+                                            }
+                                            return
+                                        }
+                                        if (startedUrl.isNotBlank() && isAllowedWebUrl(startedUrl)) {
+                                            if (SystemClock.elapsedRealtime() - popupCreatedAtMs <= 4_000L &&
+                                                adBlockManager.shouldBlockNavigation(startedUrl, parentPageSnapshot, isRedirect = true)
+                                            ) {
+                                                popupView?.stopLoading()
+                                                closeBlockedPopup()
+                                                return
+                                            }
+                                            childPopupPageUrl.set(startedUrl)
+                                            popupOverlayUrl = startedUrl
                                         }
                                     }
 
                                     override fun onPageFinished(popupView: WebView?, url: String?) {
-                                        if (!url.isNullOrBlank() && isAllowedWebUrl(url)) {
-                                            childPopupPageUrl.set(url)
-                                            popupOverlayUrl = url
+                                        if (destroyed) return
+                                        val finishedUrl = url.orEmpty()
+                                        if (finishedUrl.isNotBlank() && isAllowedWebUrl(finishedUrl)) {
+                                            childPopupPageUrl.set(finishedUrl)
+                                            popupOverlayUrl = finishedUrl
+                                        }
+                                        // 팝업이 열린 직후 광고만 차단되어 빈 화면으로 남았으면 자동 닫기 (OAuth 도메인 제외)
+                                        val elapsed = SystemClock.elapsedRealtime() - popupCreatedAtMs
+                                        val finishedHost = AdBlockFilterParser.extractHost(finishedUrl)
+                                        if (popupShown &&
+                                            popupView != null &&
+                                            elapsed <= 6_000L &&
+                                            adBlockManager.isEnabled() &&
+                                            !adBlockManager.isSiteAllowlisted(parentPageSnapshot) &&
+                                            (finishedHost == null || !AdBlockRuleMatcher.isLegitimateAuthHost(finishedHost)) &&
+                                            (finishedUrl.equals("about:blank", ignoreCase = true) || popupBlockedAds.get() > 0)
+                                        ) {
+                                            popupView.postDelayed({
+                                                if (destroyed || !popupView.isAttachedToWindow) return@postDelayed
+                                                popupView.evaluateJavascript(BLANK_PAGE_CHECK_JS) { raw ->
+                                                    if (raw?.trim('"') == "BLANK") {
+                                                        closeBlockedPopup()
+                                                    }
+                                                }
+                                            }, 300L)
                                         }
                                     }
                                 }
@@ -2528,6 +2716,15 @@ class WebProfileActivity : FragmentActivity(), PurgeableWebWindow {
 
         private const val DESKTOP_USER_AGENT =
             "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+
+        private const val BLANK_PAGE_CHECK_JS =
+            "(function(){try{if(!document.body)return 'BLANK';" +
+                "var txt=(document.body.innerText||'').replace(/\\s+/g,'');" +
+                "if(txt.length>0)return 'CONTENT';" +
+                "var nodes=document.body.querySelectorAll('video,audio,img,canvas,svg,iframe,form,input,button');" +
+                "for(var i=0;i<nodes.length;i++){var r=nodes[i].getBoundingClientRect();" +
+                "if(r.width>=16&&r.height>=16)return 'CONTENT';}" +
+                "return 'BLANK';}catch(e){return 'CONTENT';}})();"
 
         fun isAllowedWebUrl(rawUrl: String): Boolean {
             val trimmed = rawUrl.trim()
