@@ -16,7 +16,10 @@ data class SpaceSource(
     val packageName: String,
     val certificate: String,
     val usesInternet: Boolean,
-    val activities: List<String>
+    val activities: List<String>,
+    val services: List<String> = emptyList(),
+    val receivers: List<String> = emptyList(),
+    val providers: Map<String, String> = emptyMap()
 )
 
 data class ManifestPatchSummary(
@@ -336,6 +339,44 @@ class ManifestPatcher {
             listOf(screen, end)
         }
         doc.chunks.addAll(index + 2, screens)
+        val closing = end as RawChunk
+        val extra = mutableListOf<AxmlChunk>()
+        val authorityIndex by lazy {
+            val attr = doc.stringPool.appendString("authorities")
+            val map = checkNotNull(doc.resourceMap)
+            val ids = map.resourceIds.copyOf(attr + 1)
+            ids[attr] = AxmlConstants.ATTR_ID_AUTHORITIES
+            doc.chunks[doc.chunks.indexOf(map)] = ResourceMapChunk(ids)
+            attr
+        }
+
+        // 기존 비공개 화면의 name/exported를 재사용하고 시작·종료 태그에 같은 문자열 인덱스를 쓴다.
+        fun appendInternal(tag: String, classes: List<String>) {
+            if (classes.isEmpty()) return
+            val tagIndex = doc.stringPool.appendString(tag)
+            val bytes = closing.fullBytes.copyOf()
+            java.nio.ByteBuffer.wrap(bytes).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+                .putInt(closing.headerSize.toInt() + 4, tagIndex)
+            val close = closing.copy(fullBytes = bytes)
+            for (className in classes) {
+                val node = template.copy(nameIndex = tagIndex, attributes = template.attributes.map { it.copy() }.toMutableList())
+                val name = checkNotNull(findAndroidAttribute(doc, node, "name", AxmlConstants.ATTR_ID_NAME))
+                doc.setStringAttribute(name, className)
+                if (tag == "provider") {
+                    val authority = source.providers.getValue(className)
+                    require(authority.startsWith(source.packageName + ".") && ';' !in authority)
+                    val attr = name.copy(nameIndex = authorityIndex)
+                    doc.setStringAttribute(attr, "com.multiclone.space" + authority.removePrefix(source.packageName))
+                    node.attributes.add(attr)
+                }
+                extra.add(node)
+                extra.add(close)
+            }
+        }
+        appendInternal("service", source.services)
+        appendInternal("receiver", source.receivers)
+        appendInternal("provider", source.providers.keys.toList())
+        doc.chunks.addAll(index + 2, extra)
     }
 
     private fun findAndroidAttribute(

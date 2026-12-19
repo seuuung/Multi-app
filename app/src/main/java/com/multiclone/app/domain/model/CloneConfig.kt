@@ -5,7 +5,9 @@ data class CloneConfig(
     val targetPackageName: String,
     val targetAppName: String,
     val cloneIndex: Int,
-    val virtual: Boolean = false
+    val virtual: Boolean = false,
+    val groupId: Long? = null,
+    val pinAfterInstall: Boolean = false
 ) {
     fun validate(): String? {
         if (virtual != VirtualSpace.isInstance(targetPackageName)) {

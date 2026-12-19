@@ -31,6 +31,10 @@ import androidx.compose.material.icons.rounded.MoreHoriz
 import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.PushPin
 import com.multiclone.app.domain.model.VirtualSpace
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import com.multiclone.app.data.local.SpaceGroup
 import androidx.compose.material.icons.rounded.SystemUpdateAlt
 import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -84,6 +88,7 @@ import com.multiclone.app.ui.viewmodel.SyncCloneDraft
 fun HomeScreen(
     modifier: Modifier = Modifier,
     clonedApps: List<ClonedAppEntity>,
+    groups: List<SpaceGroup>,
     clonedAppStatuses: Map<String, ClonedAppRuntimeStatus>,
     webProfiles: List<WebProfile>,
     isMultiProfileSupported: Boolean,
@@ -258,6 +263,7 @@ fun HomeScreen(
                             val installed = status?.isCloneInstalled ?: isCloneInstalled(cloned.targetPackageName)
                             ClonedAppListRow(
                                 cloned = cloned,
+                                group = groups.firstOrNull { it.id == cloned.groupId },
                                 status = status,
                                 isInstalled = installed,
                                 onClick = {
@@ -385,11 +391,13 @@ fun HomeScreen(
                 modifier = Modifier
                     .fillMaxWidth()
                     .navigationBarsPadding()
+                    .verticalScroll(rememberScrollState())
                     .padding(horizontal = 20.dp, vertical = 8.dp)
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     InstalledAppIcon(
-                        packageName = if (installed && !VirtualSpace.isInstance(targetClone.targetPackageName)) targetClone.targetPackageName else targetClone.sourcePackageName,
+                        packageName = if (installed && !VirtualSpace.isInstance(targetClone.targetPackageName))
+                            targetClone.targetPackageName else targetClone.sourcePackageName,
                         fallbackLabel = targetClone.targetAppName,
                         size = 44.dp
                     )
@@ -422,6 +430,33 @@ fun HomeScreen(
                         }
                     )
                     if (VirtualSpace.isInstance(targetClone.targetPackageName)) {
+                        val context = LocalContext.current
+                        SheetActionItem(
+                            icon = Icons.AutoMirrored.Rounded.OpenInNew,
+                            label = "최근 실행 진단",
+                            tint = AppTheme.colors.textPrimary,
+                            onClick = {
+                                actionClonedApp = null
+                                val intent = android.content.Intent().setClassName(
+                                    targetClone.targetPackageName, "${VirtualSpace.TEMPLATE}.DiagnosticsActivity"
+                                )
+                                runCatching { context.startActivity(intent) }.onFailure {
+                                    android.widget.Toast.makeText(context, "공간 엔진을 먼저 업데이트해 주세요.",
+                                        android.widget.Toast.LENGTH_LONG).show()
+                                }
+                            }
+                        )
+                        if (status?.isSourceInstalled != false) {
+                            SheetActionItem(
+                                icon = Icons.Rounded.SystemUpdateAlt,
+                                label = "공간 엔진 업데이트",
+                                tint = AppTheme.colors.accent,
+                                onClick = {
+                                    actionClonedApp = null
+                                    onOpenSyncClonedApp(targetClone)
+                                }
+                            )
+                        }
                         SheetActionItem(
                             icon = Icons.Rounded.PushPin,
                             label = "홈 화면에 공간 바로가기 추가",
@@ -694,6 +729,7 @@ fun HomeScreen(
 
     // 원본 앱 최신 버전으로 복제 앱 덮어쓰기 업데이트 바텀시트
     if (syncDraft != null) {
+        val spaceUpdate = VirtualSpace.isInstance(syncDraft.clonedApp.targetPackageName)
         val isRunning = syncProgress.stage in setOf(
             CloneStage.EXTRACTING,
             CloneStage.PATCHING_MANIFEST,
@@ -727,7 +763,7 @@ fun HomeScreen(
                     Spacer(modifier = Modifier.width(12.dp))
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = "원본 최신 버전으로 업데이트",
+                            text = if (spaceUpdate) "공간 엔진 업데이트" else "원본 최신 버전으로 업데이트",
                             style = MaterialTheme.typography.titleLarge,
                             color = AppTheme.colors.textPrimary
                         )
@@ -750,7 +786,7 @@ fun HomeScreen(
                     verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     Text(
-                        text = if (!sourceVer.isNullOrBlank()) {
+                        text = if (spaceUpdate) "기존 공간 데이터 유지" else if (!sourceVer.isNullOrBlank()) {
                             "복제본 v$currentVer → 원본 v$sourceVer"
                         } else {
                             "현재 복제본 v$currentVer"
@@ -759,7 +795,9 @@ fun HomeScreen(
                         color = if (syncDraft.status.hasSourceUpdate) AppTheme.colors.accent else AppTheme.colors.textPrimary
                     )
                     Text(
-                        text = if (syncDraft.status.hasSourceUpdate) {
+                        text = if (spaceUpdate) {
+                            "실행 패키지를 교체하고 현재 원본의 화면 구성을 반영해요. 원본 앱과 서명이 같아야 하며, 업데이트 후 최근 실행 진단을 사용할 수 있어요."
+                        } else if (syncDraft.status.hasSourceUpdate) {
                             "Play Store 등에서 업데이트된 원본 앱의 최신 APK를 같은 복제 패키지명과 서명 키로 덮어쓰기해요. 기존 앱 데이터와 지정한 앱 이름은 그대로 유지돼요."
                         } else {
                             "현재 원본 앱과 같은 버전이에요. 필요하면 원본 APK 기준으로 다시 동기화할 수 있어요."
@@ -829,7 +867,7 @@ fun HomeScreen(
                     )
                 } else {
                     TossPrimaryButton(
-                        text = if (isRunning) "업데이트 적용 중..." else "최신 버전으로 업데이트",
+                        text = if (isRunning) "업데이트 적용 중..." else if (spaceUpdate) "공간 엔진 업데이트" else "최신 버전으로 업데이트",
                         enabled = !isRunning,
                         onClick = onConfirmSyncClonedApp
                     )
@@ -994,6 +1032,7 @@ private fun WebProfileListRow(
 @Composable
 private fun ClonedAppListRow(
     cloned: ClonedAppEntity,
+    group: SpaceGroup?,
     status: ClonedAppRuntimeStatus?,
     isInstalled: Boolean,
     onClick: () -> Unit,
@@ -1004,7 +1043,7 @@ private fun ClonedAppListRow(
     val subtitleText = when {
         !isInstalled -> "기기에서 제거됨 · 기록 정리 가능"
         virtual && status?.isSourceInstalled == false -> "가상 공간 · 원본 앱을 다시 설치해 주세요"
-        virtual -> "가상 공간 · ${cloned.sourceAppName}"
+        virtual -> "가상 공간 · ${group?.name ?: "기본"} · ${cloned.sourceAppName}"
         hasUpdate && !status?.sourceVersionName.isNullOrBlank() ->
             "업데이트 가능 · v${status?.installedCloneVersionName ?: cloned.versionName} → v${status?.sourceVersionName}"
         else -> "${cloned.sourceAppName} · v${status?.installedCloneVersionName ?: cloned.versionName}"

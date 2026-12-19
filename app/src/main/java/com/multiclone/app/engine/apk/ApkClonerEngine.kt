@@ -63,7 +63,7 @@ class ApkClonerEngine(
         try {
             emit(CloneProgress(CloneStage.EXTRACTING, 0.12f,
                 if (config.virtual) "가상 공간 실행 패키지 준비 중..." else "원본 APK 파일 추출 중..."))
-            val source = if (config.virtual) resolveSpaceSource(app) else null
+            val source = if (config.virtual) resolveSpaceSource(app, config.targetPackageName) else null
             val bundle = if (config.virtual) {
                 val template = File(workDir, "base.apk")
                 context.assets.open("space.bin").use { input ->
@@ -159,11 +159,12 @@ class ApkClonerEngine(
     }.flowOn(Dispatchers.IO)
 
     @Suppress("DEPRECATION")
-    private fun resolveSpaceSource(app: InstalledAppInfo): SpaceSource {
+    private fun resolveSpaceSource(app: InstalledAppInfo, target: String): SpaceSource {
         require(Build.VERSION.SDK_INT >= 30) { "가상 공간에는 Android 11 이상이 필요합니다." }
         val pm = context.packageManager
         val info = pm.getPackageInfo(app.packageName, PackageManager.GET_SIGNING_CERTIFICATES or
-            PackageManager.GET_ACTIVITIES or PackageManager.GET_PERMISSIONS)
+            PackageManager.GET_ACTIVITIES or PackageManager.GET_PERMISSIONS or PackageManager.GET_SERVICES or
+            PackageManager.GET_RECEIVERS or PackageManager.GET_PROVIDERS or PackageManager.GET_META_DATA)
         require(info.applicationInfo?.sourceDir == app.sourceApkPath && info.longVersionCode == app.versionCode) {
             "원본 앱이 변경됐어요. 다시 선택해 주세요."
         }
@@ -172,15 +173,39 @@ class ApkClonerEngine(
             "단일 서명 인증서를 확인할 수 없는 앱입니다."
         }
         val digest = MessageDigest.getInstance("SHA-256").digest(signer.toByteArray())
+        val fingerprint = "sha256:" + digest.joinToString("") { "%02x".format(it) }
+        val installed = try {
+            pm.getApplicationInfo(target, PackageManager.GET_META_DATA)
+        } catch (_: PackageManager.NameNotFoundException) {
+            null
+        }
+        if (installed != null) {
+            require(installed.metaData?.getString("source") == app.packageName &&
+                installed.metaData?.getString("certificate") == fingerprint) {
+                "기존 공간의 원본 앱 또는 서명이 달라 업데이트할 수 없어요."
+            }
+        }
+        fun eligible(component: android.content.pm.ComponentInfo) =
+            component.enabled && !component.exported && component.processName == info.applicationInfo?.processName &&
+                !component.name.startsWith("${VirtualSpace.TEMPLATE}.") && component.metaData == null
         return SpaceSource(
             packageName = app.packageName,
-            certificate = "sha256:" + digest.joinToString("") { "%02x".format(it) },
+            certificate = fingerprint,
             usesInternet = info.requestedPermissions.orEmpty().contains(android.Manifest.permission.INTERNET),
             activities = info.activities.orEmpty()
                 .filter { it.enabled && it.targetActivity == null && it.permission == null }
                 .map { it.name }
                 .filterNot { it.startsWith("${VirtualSpace.TEMPLATE}.") }
-                .distinct()
+                .distinct(),
+            services = info.services.orEmpty().filter {
+                eligible(it) && it.permission == null && it.flags and android.content.pm.ServiceInfo.FLAG_ISOLATED_PROCESS == 0
+            }.map { it.name },
+            receivers = info.receivers.orEmpty().filter { eligible(it) && it.permission == null }.map { it.name },
+            providers = info.providers.orEmpty().filter {
+                eligible(it) && it.readPermission == null && it.writePermission == null &&
+                    !it.grantUriPermissions && it.pathPermissions.isNullOrEmpty() &&
+                    it.authority?.startsWith("${app.packageName}.") == true && ';' !in it.authority
+            }.associate { it.name to it.authority }
         )
     }
 
@@ -297,7 +322,8 @@ class ApkClonerEngine(
         targetAppName: String,
         cloneIndex: Int
     ): Flow<CloneProgress> {
-        if (latestSourceApp.versionCode < installedCloneApp.versionCode) {
+        val virtual = VirtualSpace.isInstance(installedCloneApp.packageName)
+        if (!virtual && latestSourceApp.versionCode < installedCloneApp.versionCode) {
             return flow {
                 emit(
                     CloneProgress(
@@ -313,7 +339,8 @@ class ApkClonerEngine(
             sourcePackageName = latestSourceApp.packageName,
             targetPackageName = installedCloneApp.packageName,
             targetAppName = targetAppName.ifBlank { latestSourceApp.appName },
-            cloneIndex = cloneIndex
+            cloneIndex = cloneIndex,
+            virtual = virtual
         )
         return cloneAndInstall(latestSourceApp, config)
     }

@@ -30,7 +30,8 @@ public final class SpaceFactory extends AppComponentFactory {
             try {
                 return super.instantiateActivity(SpaceApplication.guestLoader, SpaceApplication.entry, intent);
             } catch (Exception | LinkageError failure) {
-                SpaceApplication.error = "이 앱의 시작 화면은 가상 공간에서 지원되지 않아요.";
+                LaunchReport.Failure type = LaunchReport.classify(failure);
+                SpaceApplication.report.record(type);
             }
         }
         return super.instantiateActivity(cl, name, intent);

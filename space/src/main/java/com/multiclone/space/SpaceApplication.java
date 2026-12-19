@@ -23,12 +23,28 @@ import dalvik.system.PathClassLoader;
 public final class SpaceApplication extends Application implements Application.ActivityLifecycleCallbacks {
     static volatile ClassLoader guestLoader;
     static String entry;
-    static String error;
+    static LaunchReport report;
+    private long firstScreenAt;
     private int theme;
     private final ResourcesLoader resources = new ResourcesLoader();
 
-    @Override public void onCreate() {
-        super.onCreate();
+    private Application guest;
+
+    // Android는 Application.onCreate보다 먼저 ContentProvider를 생성한다.
+    @Override protected void attachBaseContext(android.content.Context base) {
+        super.attachBaseContext(base);
+        if (getProcessName().endsWith(":diagnostics")) return;
+        report = new LaunchReport(this);
+        Thread.UncaughtExceptionHandler previous = Thread.getDefaultUncaughtExceptionHandler();
+        if (previous != null) {
+            Thread.setDefaultUncaughtExceptionHandler((thread, cause) -> {
+                try {
+                    report.record(LaunchReport.classify(cause));
+                } finally {
+                    previous.uncaughtException(thread, cause);
+                }
+            });
+        }
         try {
             PackageManager pm = getPackageManager();
             Bundle config = pm.getApplicationInfo(getPackageName(), PackageManager.GET_META_DATA).metaData;
@@ -52,6 +68,7 @@ public final class SpaceApplication extends Application implements Application.A
                     (activity.permission != null && checkSelfPermission(activity.permission) != PackageManager.PERMISSION_GRANTED)) {
                 throw new SecurityException();
             }
+            report.stage = LaunchReport.Stage.RESOURCES;
             List<String> paths = new ArrayList<>();
             paths.add(info.sourceDir);
             if (info.splitSourceDirs != null) Collections.addAll(paths, info.splitSourceDirs);
@@ -66,36 +83,57 @@ public final class SpaceApplication extends Application implements Application.A
             getResources().addLoaders(resources);
             theme = activity.getThemeResource();
             registerActivityLifecycleCallbacks(this);
+            report.stage = LaunchReport.Stage.CODE;
             guestLoader = new PathClassLoader(String.join(File.pathSeparator, paths),
                     String.join(File.pathSeparator, nativePaths), SpaceFactory.class.getClassLoader());
+            report.stage = LaunchReport.Stage.APPLICATION;
             if (info.className != null && !Application.class.getName().equals(info.className)) {
                 // 화면 생성 전에 원본 앱이 초기화하는 전역 상태를 이 공간의 Context에 연결한다.
-                Application guest = Instrumentation.newApplication(
+                guest = Instrumentation.newApplication(
                         guestLoader.loadClass(info.className).asSubclass(Application.class), this);
-                guest.onCreate();
             }
             entry = activity.targetActivity != null ? activity.targetActivity : activity.name;
-        } catch (PackageManager.NameNotFoundException missing) {
-            error = "원본 앱이 설치되어 있고 실행 가능한지 확인해 주세요.";
-        } catch (SecurityException denied) {
-            error = "원본 앱의 서명 또는 실행 권한을 확인할 수 없어요.";
         } catch (Exception | LinkageError failed) {
-            android.util.Log.w("MultiCloneSpace", "원본 앱 초기화 실패", failed);
-            error = "이 앱의 실행 파일을 열지 못했어요.";
+            recordFailure(failed);
         }
+    }
+
+    @Override public void onCreate() {
+        super.onCreate();
+        if (report == null || entry == null) return;
+        try {
+            if (guest != null) guest.onCreate();
+            report.stage = LaunchReport.Stage.ACTIVITY;
+        } catch (Exception | LinkageError failed) {
+            recordFailure(failed);
+        }
+    }
+
+    private void recordFailure(Throwable cause) {
+        entry = null;
+        LaunchReport.Failure failure = LaunchReport.classify(cause);
+        report.record(failure);
     }
 
     @Override public void onActivityPreCreated(Activity activity, Bundle state) {
         if (activity.getClass().getClassLoader() != guestLoader) return;
+        if (activity.getClass().getName().equals(entry)) firstScreenAt = android.os.SystemClock.elapsedRealtime();
         if (activity.getResources() != getResources()) activity.getResources().addLoaders(resources);
         if (theme != 0) activity.setTheme(theme);
     }
 
     @Override public void onActivityCreated(Activity a, Bundle b) {}
     @Override public void onActivityStarted(Activity a) {}
-    @Override public void onActivityResumed(Activity a) {}
+    @Override public void onActivityResumed(Activity a) {
+        if (a.getClass().getClassLoader() == guestLoader) report.stage = LaunchReport.Stage.RUNNING;
+    }
     @Override public void onActivityPaused(Activity a) {}
     @Override public void onActivityStopped(Activity a) {}
     @Override public void onActivitySaveInstanceState(Activity a, Bundle b) {}
-    @Override public void onActivityDestroyed(Activity a) {}
+    @Override public void onActivityDestroyed(Activity a) {
+        if (a.isFinishing() && a.getClass().getName().equals(entry)
+                && android.os.SystemClock.elapsedRealtime() - firstScreenAt < 1000) {
+            report.record(LaunchReport.Failure.EARLY);
+        }
+    }
 }

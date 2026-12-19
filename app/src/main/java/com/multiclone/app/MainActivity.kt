@@ -367,6 +367,7 @@ private fun MultiCloneRoot(
     }
 
     val clonedApps by viewModel.clonedApps.collectAsStateWithLifecycle()
+    val groups by viewModel.groups.collectAsStateWithLifecycle()
     val webProfiles by viewModel.webProfiles.collectAsStateWithLifecycle()
     val installedApps by viewModel.installedApps.collectAsStateWithLifecycle()
     val isLoadingApps by viewModel.isLoadingApps.collectAsStateWithLifecycle()
@@ -408,6 +409,7 @@ private fun MultiCloneRoot(
                     MainTab.HOME -> HomeScreen(
                         modifier = Modifier.fillMaxSize(),
                         clonedApps = clonedApps,
+                        groups = groups,
                         clonedAppStatuses = clonedAppStatuses,
                         webProfiles = visibleWebProfiles,
                         isMultiProfileSupported = settingsState.isMultiProfileSupported,
@@ -452,6 +454,13 @@ private fun MultiCloneRoot(
                         onRefreshWorkProfile = viewModel::refreshWorkProfile,
                         onToggleSystemApps = { viewModel.loadInstalledApps(it) },
                         onSelectApp = viewModel::selectAppForClone,
+                        groups = groups,
+                        clones = clonedApps,
+                        onSaveGroup = viewModel::saveGroup,
+                        onRemoveGroup = viewModel::removeGroup,
+                        onMove = viewModel::moveToGroup,
+                        onPinAfterInstall = viewModel::pinAfterInstall,
+                        onLaunchSpace = onLaunchInstalledPackage,
                         onInspectVirtualApp = viewModel::inspectVirtualApp,
                         onUpdateTargetName = viewModel::updateDraftAppName,
                         onUpdateTargetPackage = viewModel::updateDraftPackageName,

@@ -62,6 +62,8 @@ import com.multiclone.app.domain.model.WorkProfileAppInfo
 import com.multiclone.app.domain.model.WorkProfileUiState
 import com.multiclone.app.engine.virtual.VirtualAppInspection
 import com.multiclone.app.domain.model.VirtualSpace
+import com.multiclone.app.data.local.ClonedAppEntity
+import com.multiclone.app.data.local.SpaceGroup
 import com.multiclone.app.ui.components.AppleChevron
 import com.multiclone.app.ui.components.AppleLargeHeader
 import com.multiclone.app.ui.components.AppleSearchBar
@@ -90,7 +92,14 @@ fun AppCloneScreen(
     onRefresh: () -> Unit,
     onRefreshWorkProfile: () -> Unit,
     onToggleSystemApps: (Boolean) -> Unit,
-    onSelectApp: (InstalledAppInfo, Boolean) -> Unit,
+    onSelectApp: (InstalledAppInfo, Boolean, SpaceGroup?) -> Unit,
+    groups: List<SpaceGroup>,
+    clones: List<ClonedAppEntity>,
+    onSaveGroup: (SpaceGroup) -> Unit,
+    onRemoveGroup: (SpaceGroup) -> Unit,
+    onMove: (ClonedAppEntity, Long?) -> Unit,
+    onLaunchSpace: (String) -> Unit,
+    onPinAfterInstall: (Boolean) -> Unit,
     onInspectVirtualApp: suspend (String) -> VirtualAppInspection,
     onUpdateTargetName: (String) -> Unit,
     onUpdateTargetPackage: (String) -> Unit,
@@ -109,15 +118,14 @@ fun AppCloneScreen(
     var searchQuery by rememberSaveable { mutableStateOf("") }
     var inspectedPackage by rememberSaveable { mutableStateOf<String?>(null) }
     val virtual = selectedSubTab == 2
+    var groupId by rememberSaveable { mutableStateOf<Long?>(null) }
+    val group = groups.firstOrNull { it.id == groupId }
 
-    val filteredApps = remember(apps, searchQuery) {
-        if (searchQuery.isBlank()) {
-            apps
-        } else {
-            val q = searchQuery.trim().lowercase()
-            apps.filter {
-                it.appName.lowercase().contains(q) || it.packageName.lowercase().contains(q)
-            }
+    val filteredApps = remember(apps, searchQuery, virtual) {
+        val q = searchQuery.trim()
+        apps.filter {
+            (!virtual || !VirtualSpace.isInstance(it.packageName)) &&
+                (it.appName.contains(q, true) || it.packageName.contains(q, true))
         }
     }
 
@@ -214,6 +222,10 @@ fun AppCloneScreen(
                     .padding(horizontal = 20.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
+                if (virtual) {
+                    SpaceGroupPicker(groups, group, clones, { groupId = it?.id },
+                        onSaveGroup, onRemoveGroup, onMove, onLaunchSpace)
+                }
                 AppleSearchBar(
                     query = searchQuery,
                     onQueryChange = { searchQuery = it },
@@ -281,7 +293,7 @@ fun AppCloneScreen(
                                 InstalledAppListRow(
                                     app = app,
                                     onClick = {
-                                        if (virtual) inspectedPackage = app.packageName else onSelectApp(app, false)
+                                        if (virtual) inspectedPackage = app.packageName else onSelectApp(app, false, null)
                                     }
                                 )
                                 if (index < filteredApps.lastIndex) {
@@ -303,7 +315,7 @@ fun AppCloneScreen(
             onConfigure = { app, useSpace ->
                 inspectedPackage = null
                 if (!useSpace) selectedSubTab = 0
-                onSelectApp(app, useSpace)
+                onSelectApp(app, useSpace, if (useSpace) group else null)
             }
         )
     }
@@ -311,6 +323,7 @@ fun AppCloneScreen(
     if (draft != null) {
         CloneConfigBottomSheet(
             draft = draft,
+            onPinAfterInstall = onPinAfterInstall,
             progress = cloneProgress,
             canInstallPackages = canInstallPackages,
             onUpdateTargetName = onUpdateTargetName,
@@ -358,8 +371,11 @@ private fun VirtualInspectionSheet(
                             Text(packageName, style = MaterialTheme.typography.bodyMedium, color = AppTheme.colors.textSecondary)
                         }
                     }
+                    val parts = result.components
                     Text(
                         text = "APK ${1 + app.splitApkPaths.size}개 · DEX ${result.dexCount}개\n" +
+                            "Application  ${parts.application ?: "기본"}\n" +
+                            "화면 ${parts.activities}개(별칭 ${parts.aliases}개) · 서비스 ${parts.services}개 · 수신기 ${parts.receivers}개 · 제공자 ${parts.providers}개\n" +
                             "실행 화면  ${result.entryPoint ?: "찾을 수 없음"}\n" +
                             "네이티브 라이브러리  ${result.nativeAbis.joinToString().ifEmpty { "감지되지 않음" }}",
                         style = MaterialTheme.typography.bodyMedium,
@@ -371,19 +387,36 @@ private fun VirtualInspectionSheet(
                         result.entryPoint == null || result.dexCount == 0 -> "실행 가능한 시작 화면을 찾지 못했어요."
                         else -> null
                     }
+                    val warnings = result.warnings
+                    Text(
+                        text = when {
+                            problem != null -> "실행 제한"
+                            warnings.isNotEmpty() -> "호환성 주의"
+                            else -> "실행 시도 가능 · 동작 미검증"
+                        },
+                        color = if (problem != null || warnings.isNotEmpty()) AppTheme.colors.danger else AppTheme.colors.accent,
+                        style = MaterialTheme.typography.titleMedium
+                    )
                     Text(
                         problem ?: "실험 기능 · 공간마다 별도 실행 앱을 설치합니다. 원본은 그대로 두세요. 여러 화면 이동, 로그인, 알림 등은 작동하지 않을 수 있어요.",
                         style = MaterialTheme.typography.bodyMedium,
                         color = AppTheme.colors.textSecondary
                     )
+                    warnings.forEach { Text(it, style = MaterialTheme.typography.bodyMedium, color = AppTheme.colors.danger) }
+                    if (result.gemini) {
+                        val context = androidx.compose.ui.platform.LocalContext.current
+                        TossSecondaryButton(text = "브라우저에서 Gemini 열기", onClick = {
+                            val link = android.content.Intent(android.content.Intent.ACTION_VIEW,
+                                android.net.Uri.parse("https://gemini.google.com/app")).apply {
+                                selector = android.content.Intent(android.content.Intent.ACTION_MAIN)
+                                    .addCategory(android.content.Intent.CATEGORY_APP_BROWSER)
+                            }
+                            runCatching { context.startActivity(link) }.onFailure {
+                                android.widget.Toast.makeText(context, "브라우저를 열 수 없어요.", android.widget.Toast.LENGTH_SHORT).show()
+                            }
+                        }, modifier = Modifier.fillMaxWidth())
+                    }
                     if (problem == null) {
-                        if (result.hasPrivateProviders) {
-                            Text(
-                                "원본 전용 데이터 제공자가 있어요. 해당 기능이 필요하면 시작 중 종료될 수 있어요.",
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = AppTheme.colors.danger
-                            )
-                        }
                         TossPrimaryButton(text = "가상 공간 만들기", onClick = { onConfigure(app, true) })
                     }
                     TossSecondaryButton(text = "APK 복제 설정 열기", onClick = { onConfigure(app, false) },
@@ -442,6 +475,7 @@ private fun InstalledAppListRow(
 @Composable
 private fun CloneConfigBottomSheet(
     draft: SelectedCloneDraft,
+    onPinAfterInstall: (Boolean) -> Unit,
     progress: CloneProgress,
     canInstallPackages: Boolean,
     onUpdateTargetName: (String) -> Unit,
@@ -537,6 +571,12 @@ private fun CloneConfigBottomSheet(
                     else "기본값은 원본 앱 이름 그대로이며 원하면 바꿀 수 있어요."
             )
 
+            if (draft.virtual && progress.stage == CloneStage.IDLE) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    androidx.compose.material3.Checkbox(checked = draft.pinAfterInstall, onCheckedChange = onPinAfterInstall)
+                    Text("설치 후 홈 바로가기 요청", color = AppTheme.colors.textPrimary)
+                }
+            }
             if (!draft.virtual) TossTextField(
                 label = "복제 패키지명",
                 value = draft.targetPackageName,

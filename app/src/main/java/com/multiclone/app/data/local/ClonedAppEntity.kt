@@ -18,5 +18,6 @@ data class ClonedAppEntity(
     val cloneIndex: Int,
     val versionName: String,
     val isSplitApk: Boolean,
-    val createdAtMillis: Long = System.currentTimeMillis()
+    val createdAtMillis: Long = System.currentTimeMillis(),
+    val groupId: Long? = null
 )

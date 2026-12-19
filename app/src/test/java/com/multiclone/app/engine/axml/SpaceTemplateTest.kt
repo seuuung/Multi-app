@@ -12,7 +12,9 @@ class SpaceTemplateTest {
             it.getInputStream(it.getEntry("AndroidManifest.xml")).readBytes()
         }
         val source = SpaceSource("org.example.source", "sha256:" + "ab".repeat(32), internet,
-            listOf("org.example.First", "org.example.Second"))
+            listOf("org.example.First", "org.example.Second"),
+            listOf("org.example.Worker"), listOf("org.example.Listener"),
+            mapOf("org.example.Store" to "org.example.source.store"))
         val patched = ManifestPatcher().patch(bytes, ManifestPatchRequest(
             "com.multiclone.space", "com.example.instance", "space", "내 공간", source
         ))
@@ -37,6 +39,15 @@ class SpaceTemplateTest {
         val guest = tags.getValue("activity").filter { it["name"]!!.startsWith("org.example.") }
         assertEquals(2, guest.size)
         assertTrue(guest.all { it["exported"] == "0" })
+    }
+
+    @Test
+    fun internalComponentsArePrivateAndProviderUsesInstanceAuthority() {
+        val tags = patched(false)
+        for (tag in listOf("service", "receiver", "provider")) {
+            assertEquals("0", tags.getValue(tag).single()["exported"])
+        }
+        assertEquals("com.example.instance.store", tags.getValue("provider").single()["authorities"])
     }
 
     @Test

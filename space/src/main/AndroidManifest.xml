@@ -12,12 +12,15 @@
         android:theme="@android:style/Theme.Material.Light.NoActionBar">
         <meta-data android:name="source" android:value="com.multiclone.placeholder" />
         <meta-data android:name="certificate" android:value="sha256:placeholder" />
-        <activity android:name="com.multiclone.space.EntryActivity" android:exported="true">
+        <activity android:name="com.multiclone.space.EntryActivity" android:exported="true"
+            android:process=":diagnostics">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
         <activity android:name="com.multiclone.space.GuestActivity" android:exported="false" />
+        <activity android:name="com.multiclone.space.DiagnosticsActivity" android:exported="true"
+            android:process=":diagnostics" android:excludeFromRecents="true" />
     </application>
 </manifest>

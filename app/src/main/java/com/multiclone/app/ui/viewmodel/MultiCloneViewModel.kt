@@ -1,6 +1,10 @@
 package com.multiclone.app.ui.viewmodel
 
 import android.content.Intent
+import android.content.pm.PackageManager
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Paint
 import android.webkit.WebViewDatabase
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
@@ -8,6 +12,7 @@ import androidx.lifecycle.viewModelScope
 import com.multiclone.app.AppContainer
 import com.multiclone.app.BuildConfig
 import com.multiclone.app.data.local.ClonedAppEntity
+import com.multiclone.app.data.local.SpaceGroup
 import com.multiclone.app.data.repository.WebProfileRepository
 import com.multiclone.app.domain.model.CloneConfig
 import com.multiclone.app.domain.model.CloneProgress
@@ -55,7 +60,9 @@ data class SelectedCloneDraft(
     val targetPackageName: String,
     val compatibilityReport: CompatibilityReport? = null,
     val isAnalyzing: Boolean = true,
-    val virtual: Boolean = false
+    val virtual: Boolean = false,
+    val groupId: Long? = null,
+    val pinAfterInstall: Boolean = false
 )
 
 data class RenameCloneDraft(
@@ -78,6 +85,28 @@ data class SettingsState(
 class MultiCloneViewModel(
     private val container: AppContainer
 ) : ViewModel() {
+
+    private val clones = container.clonedAppRepository
+    val groups = clones.observeGroups().stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+
+    fun saveGroup(group: SpaceGroup) {
+        val name = group.name.trim()
+        if (name.isBlank() || groups.value.any { it.id != group.id && it.name.equals(name, true) }) {
+            _toastMessages.tryEmit("비어 있지 않은 다른 이름을 입력해 주세요.")
+            return
+        }
+        viewModelScope.launch { clones.saveGroup(group.copy(name = name)) }
+    }
+
+    fun removeGroup(group: SpaceGroup) {
+        viewModelScope.launch { clones.removeGroup(group.id) }
+    }
+
+    fun moveToGroup(app: ClonedAppEntity, groupId: Long?) {
+        if (VirtualSpace.isInstance(app.targetPackageName)) {
+            viewModelScope.launch { clones.assignGroup(app.id, groupId) }
+        }
+    }
 
     val clonedApps: StateFlow<List<ClonedAppEntity>> = container.clonedAppRepository
         .observeClonedApps()
@@ -168,6 +197,13 @@ class MultiCloneViewModel(
                 for (item in list) {
                     val cloneInfo = container.installedAppsRepository.getInstalledApp(item.targetPackageName)
                     val sourceInfo = container.installedAppsRepository.getInstalledApp(item.sourcePackageName)
+                    if (cloneInfo == null && VirtualSpace.isInstance(item.targetPackageName)) {
+                        runCatching {
+                            ShortcutManagerCompat.disableShortcuts(
+                                container.application, listOf(item.targetPackageName), "삭제된 가상 공간 앱이에요."
+                            )
+                        }
+                    }
                     put(item.targetPackageName, ClonedAppRuntimeStatus.resolve(cloneInfo, sourceInfo))
                 }
             }
@@ -211,29 +247,25 @@ class MultiCloneViewModel(
                         val pendingSync = pendingSyncMetadata
                         if (pendingSync != null && pendingSync.first.targetPackageName == event.targetPackageName) {
                             val (entity, latestSource) = pendingSync
-                            container.clonedAppRepository.saveClonedApp(
-                                entity.copy(
-                                    versionName = latestSource.versionName,
-                                    isSplitApk = latestSource.isSplitApk
-                                )
-                            )
+                            clones.syncVersion(entity.id, latestSource.versionName, latestSource.isSplitApk)
                             pendingSyncMetadata = null
+                            val message = if (VirtualSpace.isInstance(entity.targetPackageName)) {
+                                "공간 엔진을 업데이트했어요."
+                            } else "원본 최신 버전(v${latestSource.versionName})으로 업데이트되었습니다."
                             _syncProgress.value = CloneProgress(
                                 stage = CloneStage.COMPLETED,
                                 progressFraction = 1f,
-                                message = "원본 최신 버전(v${latestSource.versionName})으로 업데이트되었습니다."
+                                message = message
                             )
                             refreshClonedAppStatuses()
-                            _toastMessages.tryEmit("복제 앱이 v${latestSource.versionName}(으)로 업데이트되었습니다.")
+                            _toastMessages.tryEmit(message)
                             return@collect
                         }
 
                         val pendingRename = pendingRenameMetadata
                         if (pendingRename != null && pendingRename.first.targetPackageName == event.targetPackageName) {
                             val (entity, newName) = pendingRename
-                            container.clonedAppRepository.saveClonedApp(
-                                entity.copy(targetAppName = newName)
-                            )
+                            clones.rename(entity.id, newName)
                             pendingRenameMetadata = null
                             _renameProgress.value = CloneProgress(
                                 stage = CloneStage.COMPLETED,
@@ -247,17 +279,18 @@ class MultiCloneViewModel(
                         val pending = pendingCloneMetadata
                         if (pending != null && pending.second.targetPackageName == event.targetPackageName) {
                             val (sourceApp, config) = pending
-                            container.clonedAppRepository.saveClonedApp(
-                                ClonedAppEntity(
-                                    sourcePackageName = sourceApp.packageName,
-                                    sourceAppName = sourceApp.appName,
-                                    targetPackageName = config.targetPackageName,
-                                    targetAppName = config.targetAppName,
-                                    cloneIndex = config.cloneIndex,
-                                    versionName = sourceApp.versionName,
-                                    isSplitApk = sourceApp.isSplitApk
-                                )
+                            val record = ClonedAppEntity(
+                                sourcePackageName = sourceApp.packageName,
+                                sourceAppName = sourceApp.appName,
+                                targetPackageName = config.targetPackageName,
+                                targetAppName = config.targetAppName,
+                                cloneIndex = config.cloneIndex,
+                                versionName = sourceApp.versionName,
+                                isSplitApk = sourceApp.isSplitApk,
+                                groupId = config.groupId?.takeIf { id -> groups.value.any { it.id == id } }
                             )
+                            clones.saveClonedApp(record)
+                            if (config.virtual && config.pinAfterInstall) requestPinSpace(record)
                             pendingCloneMetadata = null
                         }
                         _cloneProgress.value = CloneProgress(
@@ -540,27 +573,49 @@ class MultiCloneViewModel(
                 ?: return@withContext VirtualAppInspection.Unavailable("앱이 삭제됐어요. 목록을 새로고침해 주세요.")
             val pm = container.application.packageManager
             val entry = pm.getLaunchIntentForPackage(packageName)?.component?.className
-            val providers = pm.getPackageInfo(packageName, android.content.pm.PackageManager.GET_PROVIDERS).providers
-            VirtualAppInspection.inspect(current, entry, providers.orEmpty().any { !it.exported })
-        } catch (_: android.content.pm.PackageManager.NameNotFoundException) {
+            val info = pm.getPackageInfo(packageName, PackageManager.GET_PROVIDERS or
+                PackageManager.GET_ACTIVITIES or PackageManager.GET_SERVICES or PackageManager.GET_RECEIVERS or
+                PackageManager.GET_META_DATA)
+            val result = VirtualAppInspection.inspect(current, entry, info.providers.orEmpty().any { !it.exported })
+            if (result !is VirtualAppInspection.Details) return@withContext result
+            // Android 15 검증기에서 서로 다른 컴포넌트 배열을 합치면 원소의 타입 정보가 유실될 수 있다.
+            val all = mutableListOf<android.content.pm.ComponentInfo>()
+            info.activities?.let { all.addAll(it) }
+            info.services?.let { all.addAll(it) }
+            info.receivers?.let { all.addAll(it) }
+            info.providers?.let { all.addAll(it) }
+            result.copy(components = VirtualAppInspection.Components(
+                application = info.applicationInfo?.className,
+                activities = info.activities.orEmpty().size,
+                aliases = info.activities.orEmpty().count { it.targetActivity != null },
+                services = info.services.orEmpty().size,
+                receivers = info.receivers.orEmpty().size,
+                providers = info.providers.orEmpty().size,
+                multiProcess = all.any { it.processName != info.applicationInfo?.processName },
+                google = info.applicationInfo?.metaData?.containsKey("com.google.android.gms.version") == true ||
+                    all.any { it.name.startsWith("com.google.android.gms.") || it.name.startsWith("com.google.firebase.") },
+                supportedAbis = android.os.Build.SUPPORTED_ABIS.toList()
+            ))
+        } catch (_: PackageManager.NameNotFoundException) {
             VirtualAppInspection.Unavailable("앱이 삭제됐어요. 목록을 새로고침해 주세요.")
         } catch (_: SecurityException) {
             VirtualAppInspection.Unavailable("이 앱의 설치 정보를 읽을 권한이 없어요.")
         }
     }
 
-    fun selectAppForClone(app: InstalledAppInfo, virtual: Boolean) {
+    fun selectAppForClone(app: InstalledAppInfo, virtual: Boolean, group: SpaceGroup?) {
         viewModelScope.launch {
             val nextIdx = container.clonedAppRepository.suggestNextCloneIndex(app.packageName)
             _selectedDraft.value = SelectedCloneDraft(
                 sourceApp = app,
                 suggestedIndex = nextIdx,
                 // 기본 표시 이름은 원본 앱 이름 그대로 설정하며 사용자가 자유롭게 수정 가능
-                targetAppName = if (virtual) "${app.appName} · $nextIdx" else app.appName,
+                targetAppName = if (virtual) "${app.appName} · ${group?.name ?: nextIdx}" else app.appName,
                 targetPackageName = if (virtual) VirtualSpace.newPackage() else "${app.packageName}.mc$nextIdx",
                 compatibilityReport = null,
                 isAnalyzing = !virtual,
-                virtual = virtual
+                virtual = virtual,
+                groupId = if (virtual) group?.id else null
             )
             _cloneProgress.value = CloneProgress()
 
@@ -584,6 +639,10 @@ class MultiCloneViewModel(
         _selectedDraft.update { it?.copy(targetPackageName = newPackageName) }
     }
 
+    fun pinAfterInstall(pin: Boolean) {
+        _selectedDraft.update { it?.copy(pinAfterInstall = pin) }
+    }
+
     fun dismissCloneDraft() {
         _selectedDraft.value = null
         _cloneProgress.value = CloneProgress()
@@ -596,7 +655,9 @@ class MultiCloneViewModel(
             targetPackageName = draft.targetPackageName.trim(),
             targetAppName = draft.targetAppName.trim(),
             cloneIndex = draft.suggestedIndex,
-            virtual = draft.virtual
+            virtual = draft.virtual,
+            groupId = draft.groupId,
+            pinAfterInstall = draft.pinAfterInstall
         )
         pendingCloneMetadata = draft.sourceApp to config
 
@@ -622,7 +683,6 @@ class MultiCloneViewModel(
     }
 
     fun openSyncClonedApp(cloned: ClonedAppEntity) {
-        if (VirtualSpace.isInstance(cloned.targetPackageName)) return
         val status = _clonedAppStatuses.value[cloned.targetPackageName]
             ?: ClonedAppRuntimeStatus(isCloneInstalled = true, isSourceInstalled = false)
         _syncDraft.value = SyncCloneDraft(clonedApp = cloned, status = status)
@@ -870,6 +930,18 @@ class MultiCloneViewModel(
         val requested = runCatching {
             val intent = pm.getLaunchIntentForPackage(app.targetPackageName) ?: return@runCatching false
             val icon = pm.getApplicationIcon(app.sourcePackageName).toBitmap(144, 144)
+                .copy(Bitmap.Config.ARGB_8888, true)
+            val canvas = Canvas(icon)
+            val badge = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = groups.value.firstOrNull { it.id == app.groupId }?.color ?: 0xff3478f6.toInt()
+            }
+            canvas.drawCircle(113f, 113f, 30f, badge)
+            badge.color = android.graphics.Color.WHITE
+            badge.textAlign = Paint.Align.CENTER
+            badge.isFakeBoldText = true
+            val number = app.cloneIndex.toString()
+            badge.textSize = minOf(34f, 76f / number.length)
+            canvas.drawText(number, 113f, 113f - (badge.ascent() + badge.descent()) / 2f, badge)
             val shortcut = ShortcutInfoCompat.Builder(context, app.targetPackageName)
                 .setShortLabel(app.targetAppName)
                 .setIcon(IconCompat.createWithBitmap(icon))
