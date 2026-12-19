@@ -121,6 +121,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.lifecycleScope
 import com.multiclone.app.MultiCloneApplication
@@ -683,7 +684,7 @@ class WebProfileActivity : FragmentActivity(), PurgeableWebWindow {
         val layout = mode.layout(areChromeBarsVisible, revealed, isEditingAddress, keyboardVisible, showOrigin)
         val followDrag = mode == WebToolbarMode.AUTO && !revealed && !isEditingAddress &&
             !showMoreToolsSheet && !showAdBlockSheet && !keyboardVisible
-        val topBarHeightDp = if (isEditingAddress) 50.dp else 48.dp
+        val topBarHeightDp = AddressBarHeight
         val bottomBarHeightDp = 48.dp
         val topBarHeightPx = with(density) { topBarHeightDp.toPx() }
         val bottomBarHeightPx = with(density) { bottomBarHeightDp.toPx() }
@@ -2336,36 +2337,30 @@ class WebProfileActivity : FragmentActivity(), PurgeableWebWindow {
         loading: Boolean,
         onReload: () -> Unit
     ) {
-        Column(
+        Row(
             modifier = modifier
                 .fillMaxWidth()
+                .height(AddressBarHeight)
                 .background(AppTheme.colors.edgeFadeColor.copy(alpha = 0.94f))
+                .padding(horizontal = 12.dp),
+            verticalAlignment = Alignment.CenterVertically
         ) {
-            if (isEditingAddress) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(50.dp)
-                        .padding(start = 12.dp, end = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Row(
-                        modifier = Modifier
-                            .weight(1f)
-                            .height(38.dp)
-                            .frostedGlass(
-                                shape = CircleShape,
-                                containerColor = AppTheme.colors.glassSurfaceElevated,
-                                borderWidth = 0.65.dp
-                            )
-                            .padding(start = 12.dp, end = 4.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
+            Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
+                // 배경과 터치 영역을 분리해 아이콘의 터치 영역을 48dp로 유지한다.
+                Spacer(
+                    Modifier.fillMaxWidth().height(38.dp)
+                        .frostedGlass(
+                            shape = RoundedCornerShape(13.dp),
+                            containerColor = AppTheme.colors.glassSurfaceElevated
+                        )
+                )
+                Row(Modifier.fillMaxSize(), verticalAlignment = Alignment.CenterVertically) {
+                    if (isEditingAddress) {
                         Icon(
                             imageVector = Icons.Rounded.Search,
                             contentDescription = "주소 또는 검색",
                             tint = AppTheme.colors.textTertiary,
-                            modifier = Modifier.size(17.dp)
+                            modifier = Modifier.padding(start = 14.dp).size(20.dp)
                         )
                         Spacer(modifier = Modifier.width(8.dp))
                         BasicTextField(
@@ -2406,68 +2401,17 @@ class WebProfileActivity : FragmentActivity(), PurgeableWebWindow {
                         if (addressField.text.isNotEmpty()) {
                             IconButton(
                                 onClick = { onAddressFieldChange(TextFieldValue("")) },
-                                modifier = Modifier.size(30.dp)
+                                modifier = Modifier.size(AddressBarHeight)
                             ) {
                                 Icon(
                                     imageVector = Icons.Rounded.Close,
                                     contentDescription = "입력 지우기",
                                     tint = AppTheme.colors.textTertiary,
-                                    modifier = Modifier.size(16.dp)
+                                    modifier = Modifier.size(18.dp)
                                 )
                             }
                         }
-                    }
-
-                    Spacer(modifier = Modifier.width(4.dp))
-                    TextButton(
-                        onClick = onCancelAddressEdit,
-                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
-                    ) {
-                        Text(
-                            text = "취소",
-                            style = MaterialTheme.typography.labelLarge,
-                            color = AppTheme.colors.accent
-                        )
-                    }
-                }
-            } else {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(48.dp)
-                        .padding(start = 12.dp, end = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Row(
-                        modifier = Modifier
-                            .weight(1f)
-                            .height(48.dp)
-                            .padding(vertical = 2.dp)
-                            .frostedGlass(
-                                shape = CircleShape,
-                                containerColor = AppTheme.colors.glassSurfaceElevated,
-                                borderWidth = 0.65.dp
-                            )
-                            .clickable(onClick = onStartAddressEdit)
-                            .padding(start = 12.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .size(7.dp)
-                                .clip(CircleShape)
-                                .background(Color(accentColorHex))
-                        )
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Text(
-                            text = displayHost,
-                            style = MaterialTheme.typography.labelMedium,
-                            color = AppTheme.colors.textPrimary,
-                            maxLines = 1,
-                            modifier = Modifier.weight(1f).horizontalScroll(
-                                rememberScrollState(), reverseScrolling = true
-                            )
-                        )
+                    } else {
                         IconButton(onClick = onOpenAdBlockSheet, modifier = Modifier.size(48.dp)) {
                             Icon(
                                 imageVector = if (isAdBlockActiveOnSite) Icons.Rounded.GppGood else Icons.Rounded.GppMaybe,
@@ -2476,15 +2420,46 @@ class WebProfileActivity : FragmentActivity(), PurgeableWebWindow {
                                 modifier = Modifier.size(20.dp)
                             )
                         }
+                        Row(
+                            modifier = Modifier.weight(1f).height(AddressBarHeight)
+                                .clickable(onClickLabel = "주소 입력 또는 검색", onClick = onStartAddressEdit),
+                            horizontalArrangement = Arrangement.Center,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Box(Modifier.size(6.dp).clip(CircleShape).background(Color(accentColorHex)))
+                            Spacer(Modifier.width(6.dp))
+                            androidx.compose.runtime.key(displayHost) {
+                                Text(
+                                    text = displayHost,
+                                    style = MaterialTheme.typography.labelMedium.copy(fontSize = 14.sp),
+                                    color = AppTheme.colors.textPrimary,
+                                    maxLines = 1,
+                                    modifier = Modifier.horizontalScroll(rememberScrollState(), reverseScrolling = true)
+                                )
+                            }
+                        }
+                        IconButton(onClick = onReload, modifier = Modifier.size(48.dp)) {
+                            Icon(
+                                imageVector = if (loading) Icons.Rounded.Close else Icons.Rounded.Refresh,
+                                contentDescription = if (loading) "불러오기 중지" else "새로고침",
+                                tint = AppTheme.colors.textPrimary,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
                     }
-                    IconButton(onClick = onReload, modifier = Modifier.size(48.dp)) {
-                        Icon(
-                            imageVector = if (loading) Icons.Rounded.Close else Icons.Rounded.Refresh,
-                            contentDescription = if (loading) "불러오기 중지" else "새로고침",
-                            tint = AppTheme.colors.textPrimary,
-                            modifier = Modifier.size(20.dp)
-                        )
-                    }
+                }
+            }
+            if (isEditingAddress) {
+                Spacer(modifier = Modifier.width(4.dp))
+                TextButton(
+                    onClick = onCancelAddressEdit,
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
+                ) {
+                    Text(
+                        text = "취소",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = AppTheme.colors.accent
+                    )
                 }
             }
         }
@@ -2806,6 +2781,7 @@ class WebProfileActivity : FragmentActivity(), PurgeableWebWindow {
     }
 
     companion object {
+        private val AddressBarHeight = 48.dp
         const val ACTION_OPEN_WEB_PROFILE = "com.multiclone.app.ACTION_OPEN_WEB_PROFILE"
         const val EXTRA_PROFILE_KEY = "extra_profile_key"
         private const val SNAPSHOT_DEBOUNCE_MS = 1200L
