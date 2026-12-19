@@ -48,6 +48,9 @@ import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.displayCutoutPadding
 import androidx.compose.foundation.layout.systemGestures
 import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.only
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.runtime.saveable.rememberSaveable
 import com.multiclone.app.engine.web.WebToolbarMode
 import androidx.compose.foundation.background
@@ -684,10 +687,8 @@ class WebProfileActivity : FragmentActivity(), PurgeableWebWindow {
         val layout = mode.layout(areChromeBarsVisible, revealed, isEditingAddress, keyboardVisible, showOrigin)
         val followDrag = mode == WebToolbarMode.AUTO && !revealed && !isEditingAddress &&
             !showMoreToolsSheet && !showAdBlockSheet && !keyboardVisible
-        val topBarHeightDp = AddressBarHeight
-        val bottomBarHeightDp = 48.dp
-        val topBarHeightPx = with(density) { topBarHeightDp.toPx() }
-        val bottomBarHeightPx = with(density) { bottomBarHeightDp.toPx() }
+        val topBarHeightPx = with(density) { AddressBarHeight.toPx() }
+        val bottomBarHeightPx = with(density) { NavigationBarHeight.toPx() }
         val topHideProgressState = animateFloatAsState(
             targetValue = if (followDrag && !showOrigin) autoProgress.floatValue else if (layout.top) 0f else 1f,
             animationSpec = spring(dampingRatio = 1f, stiffness = 460f),
@@ -805,6 +806,7 @@ class WebProfileActivity : FragmentActivity(), PurgeableWebWindow {
             modifier = Modifier
                 .fillMaxSize()
                 .displayCutoutPadding()
+                .windowInsetsPadding(WindowInsets.navigationBars.only(WindowInsetsSides.Horizontal))
                 .imePadding()
         ) {
             // 상태바 안전 영역 (상단 바가 숨겨져도 상태바 아이콘과 웹페이지 경계를 깔끔하게 유지)
@@ -843,8 +845,8 @@ class WebProfileActivity : FragmentActivity(), PurgeableWebWindow {
                 modifier = Modifier
                     .fillMaxSize()
                     .padding(
-                        top = if (reserveTop) topBarHeightDp else 0.dp,
-                        bottom = if (reserveBottom) bottomBarHeightDp else 0.dp
+                        top = if (reserveTop) AddressBarHeight else 0.dp,
+                        bottom = if (reserveBottom) NavigationBarHeight else 0.dp
                     )
                     .graphicsLayer {
                         translationY = if (reserveTop) 0f else (1f - topHideProgressState.value) * topBarHeightPx
@@ -1764,14 +1766,14 @@ class WebProfileActivity : FragmentActivity(), PurgeableWebWindow {
                 )
             }
 
-            // 로딩 진행 바 (상단 바 하단 경계를 따라 GPU 이동)
+            // 진행 표시줄도 상단 바 안쪽에 두어 웹페이지 시작 부분을 가리지 않는다.
             Box(
                 modifier = Modifier
                     .align(Alignment.TopCenter)
                     .fillMaxWidth()
                     .graphicsLayer {
                         alpha = 1f - topHideProgressState.value
-                        translationY = (1f - topHideProgressState.value) * topBarHeightPx
+                        translationY = (1f - topHideProgressState.value) * topBarHeightPx - size.height
                     }
             ) {
                 WebLoadingProgressBar(
@@ -1781,18 +1783,6 @@ class WebProfileActivity : FragmentActivity(), PurgeableWebWindow {
                 )
             }
 
-            if (layout.handle && !isBottomBarMounted && popupOverlayWebView == null && fullscreenCustomView == null) {
-                val extraGestureInset = with(density) {
-                    (WindowInsets.systemGestures.getBottom(this) - WindowInsets.navigationBars.getBottom(this))
-                        .coerceAtLeast(0).toDp()
-                }
-                ToolbarHandle(
-                    Modifier.align(Alignment.BottomCenter).padding(bottom = extraGestureInset)
-                ) {
-                    revealed = true
-                    forceShowBars()
-                }
-            }
             if (isBottomBarMounted) {
                 WebChromeBottomBar(
                     modifier = Modifier
@@ -1820,6 +1810,23 @@ class WebProfileActivity : FragmentActivity(), PurgeableWebWindow {
                     }
                 )
             }
+            }
+
+            if (layout.handle && !isBottomBarMounted && popupOverlayWebView == null && fullscreenCustomView == null) {
+                val extraGestureInset = with(density) {
+                    (WindowInsets.systemGestures.getBottom(this) - WindowInsets.navigationBars.getBottom(this))
+                        .coerceAtLeast(0).toDp()
+                }
+                // 손잡이의 확장 터치 영역이 웹페이지 하단 입력을 가로채지 않도록 분리한다.
+                Box(
+                    Modifier.fillMaxWidth().padding(bottom = extraGestureInset).clipToBounds(),
+                    contentAlignment = Alignment.Center
+                ) {
+                    ToolbarHandle {
+                        revealed = true
+                        forceShowBars()
+                    }
+                }
             }
 
             // 하단 시스템 네비게이션 바 안전 영역 (상단 상태바 안전 영역과 대칭)
@@ -2341,16 +2348,16 @@ class WebProfileActivity : FragmentActivity(), PurgeableWebWindow {
             modifier = modifier
                 .fillMaxWidth()
                 .height(AddressBarHeight)
+                .clipToBounds()
                 .background(AppTheme.colors.edgeFadeColor.copy(alpha = 0.94f))
                 .padding(horizontal = 12.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
-                // 배경과 터치 영역을 분리해 아이콘의 터치 영역을 48dp로 유지한다.
                 Spacer(
-                    Modifier.fillMaxWidth().height(38.dp)
+                    Modifier.fillMaxWidth().height(32.dp)
                         .frostedGlass(
-                            shape = RoundedCornerShape(13.dp),
+                            shape = RoundedCornerShape(11.dp),
                             containerColor = AppTheme.colors.glassSurfaceElevated
                         )
                 )
@@ -2401,7 +2408,7 @@ class WebProfileActivity : FragmentActivity(), PurgeableWebWindow {
                         if (addressField.text.isNotEmpty()) {
                             IconButton(
                                 onClick = { onAddressFieldChange(TextFieldValue("")) },
-                                modifier = Modifier.size(AddressBarHeight)
+                                modifier = Modifier.width(48.dp).height(AddressBarHeight)
                             ) {
                                 Icon(
                                     imageVector = Icons.Rounded.Close,
@@ -2476,16 +2483,17 @@ class WebProfileActivity : FragmentActivity(), PurgeableWebWindow {
         onBack: () -> Unit,
         onForward: () -> Unit
     ) {
-        Column(
+        Box(
             modifier = modifier
                 .fillMaxWidth()
+                .height(NavigationBarHeight)
+                .clipToBounds()
                 .background(AppTheme.colors.edgeFadeColor.copy(alpha = 0.94f))
         ) {
             TossHairlineDivider()
             Row(
                 modifier = Modifier
-                    .fillMaxWidth()
-                    .height(48.dp)
+                    .fillMaxSize()
                     .padding(horizontal = 8.dp),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
@@ -2781,7 +2789,8 @@ class WebProfileActivity : FragmentActivity(), PurgeableWebWindow {
     }
 
     companion object {
-        private val AddressBarHeight = 48.dp
+        private val AddressBarHeight = 40.dp
+        private val NavigationBarHeight = 44.dp
         const val ACTION_OPEN_WEB_PROFILE = "com.multiclone.app.ACTION_OPEN_WEB_PROFILE"
         const val EXTRA_PROFILE_KEY = "extra_profile_key"
         private const val SNAPSHOT_DEBOUNCE_MS = 1200L

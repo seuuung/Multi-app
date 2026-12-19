@@ -14,7 +14,6 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -24,12 +23,12 @@ import com.multiclone.app.engine.web.WebToolbarMode
 import com.multiclone.app.ui.theme.AppTheme
 
 @Composable
-internal fun ToolbarHandle(modifier: Modifier, reveal: () -> Unit) {
+internal fun ToolbarHandle(reveal: () -> Unit) {
     val threshold = with(LocalDensity.current) { 10.dp.toPx() }
     var distance by remember { mutableFloatStateOf(0f) }
     Box(
-        modifier = modifier
-            .size(width = 64.dp, height = 48.dp)
+        modifier = Modifier
+            .size(width = 88.dp, height = 20.dp)
             .semantics { contentDescription = "도구 모음 표시" }
             .clickable(role = Role.Button, onClick = reveal)
             .draggable(
@@ -39,13 +38,11 @@ internal fun ToolbarHandle(modifier: Modifier, reveal: () -> Unit) {
                 },
                 orientation = Orientation.Vertical,
                 onDragStarted = { distance = 0f }
-            )
-            .padding(bottom = 8.dp),
-        contentAlignment = Alignment.BottomCenter
+            ),
+        contentAlignment = Alignment.Center
     ) {
         Box(
-            Modifier.background(Color.Black.copy(alpha = 0.55f), CircleShape)
-                .padding(3.dp).size(36.dp, 4.dp).background(Color.White, CircleShape)
+            Modifier.size(34.dp, 4.dp).background(AppTheme.colors.textSecondary, CircleShape)
         )
     }
 }
