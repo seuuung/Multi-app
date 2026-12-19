@@ -22,6 +22,7 @@ import com.multiclone.app.domain.model.WorkProfileAppInfo
 import com.multiclone.app.domain.model.WorkProfileUiState
 import com.multiclone.app.engine.apk.InstallEvent
 import com.multiclone.app.engine.apk.InstallEventBus
+import com.multiclone.app.engine.virtual.VirtualAppInspection
 import com.multiclone.app.engine.security.PrivacyPreferences
 import com.multiclone.app.engine.network.NetworkPrivacyConfig
 import com.multiclone.app.engine.network.NetworkPrivacyUiState
@@ -523,6 +524,18 @@ class MultiCloneViewModel(
                 _toastMessages.tryEmit("앱 목록을 불러오지 못했습니다: ${err.message}")
             }
             _isLoadingApps.value = false
+        }
+    }
+
+    suspend fun inspectVirtualApp(packageName: String): VirtualAppInspection = withContext(Dispatchers.IO) {
+        try {
+            val current = container.installedAppsRepository.getInstalledApp(packageName)
+                ?: return@withContext VirtualAppInspection.Unavailable("앱이 삭제됐어요. 목록을 새로고침해 주세요.")
+            val entry = container.application.packageManager.getLaunchIntentForPackage(packageName)
+                ?.component?.className
+            VirtualAppInspection.inspect(current, entry)
+        } catch (_: SecurityException) {
+            VirtualAppInspection.Unavailable("이 앱의 설치 정보를 읽을 권한이 없어요.")
         }
     }
 

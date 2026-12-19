@@ -451,6 +451,7 @@ private fun MultiCloneRoot(
                         onRefreshWorkProfile = viewModel::refreshWorkProfile,
                         onToggleSystemApps = { viewModel.loadInstalledApps(it) },
                         onSelectApp = viewModel::selectAppForClone,
+                        onInspectVirtualApp = viewModel::inspectVirtualApp,
                         onUpdateTargetName = viewModel::updateDraftAppName,
                         onUpdateTargetPackage = viewModel::updateDraftPackageName,
                         onStartClone = viewModel::startClone,

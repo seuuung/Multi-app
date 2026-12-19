@@ -42,7 +42,9 @@ import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -58,6 +60,7 @@ import com.multiclone.app.domain.model.CompatibilityReport
 import com.multiclone.app.domain.model.InstalledAppInfo
 import com.multiclone.app.domain.model.WorkProfileAppInfo
 import com.multiclone.app.domain.model.WorkProfileUiState
+import com.multiclone.app.engine.virtual.VirtualAppInspection
 import com.multiclone.app.ui.components.AppleChevron
 import com.multiclone.app.ui.components.AppleLargeHeader
 import com.multiclone.app.ui.components.AppleSearchBar
@@ -87,6 +90,7 @@ fun AppCloneScreen(
     onRefreshWorkProfile: () -> Unit,
     onToggleSystemApps: (Boolean) -> Unit,
     onSelectApp: (InstalledAppInfo) -> Unit,
+    onInspectVirtualApp: suspend (String) -> VirtualAppInspection,
     onUpdateTargetName: (String) -> Unit,
     onUpdateTargetPackage: (String) -> Unit,
     onStartClone: () -> Unit,
@@ -100,8 +104,10 @@ fun AppCloneScreen(
     onInstallOriginalApkIntoWork: (InstalledAppInfo) -> Unit,
     onRemoveWorkProfile: () -> Unit
 ) {
-    var selectedSubTab by remember(initialSubTabIndex) { mutableStateOf(initialSubTabIndex) }
-    var searchQuery by remember { mutableStateOf("") }
+    var selectedSubTab by rememberSaveable(initialSubTabIndex) { mutableStateOf(initialSubTabIndex) }
+    var searchQuery by rememberSaveable { mutableStateOf("") }
+    var inspectedPackage by rememberSaveable { mutableStateOf<String?>(null) }
+    val virtual = selectedSubTab == 2
 
     val filteredApps = remember(apps, searchQuery) {
         if (searchQuery.isBlank()) {
@@ -120,16 +126,20 @@ fun AppCloneScreen(
             .statusBarsPadding()
     ) {
         AppleLargeHeader(
-            title = if (selectedSubTab == 0) "앱 복제" else "직장 공간",
-            subtitle = if (selectedSubTab == 0) {
-                "설치된 앱 ${filteredApps.size}개"
-            } else {
-                "OS 공식 격리 · 카카오톡·금융앱 원본 호환"
+            title = when (selectedSubTab) {
+                1 -> "직장 공간"
+                2 -> "앱 사전 점검"
+                else -> "앱 복제"
+            },
+            subtitle = when (selectedSubTab) {
+                1 -> "Android 공식 프로필에서 원본 앱 사용"
+                2 -> "점검할 앱을 선택하세요 · 가상 실행 미지원"
+                else -> "설치된 앱 ${filteredApps.size}개"
             },
             trailing = {
                 IconButton(
                     onClick = {
-                        if (selectedSubTab == 0) onRefresh() else onRefreshWorkProfile()
+                        if (selectedSubTab == 1) onRefreshWorkProfile() else onRefresh()
                     }
                 ) {
                     Icon(
@@ -142,7 +152,7 @@ fun AppCloneScreen(
         )
 
         AppleSegmentedControl(
-            options = listOf("APK 복제", "직장 공간"),
+            options = listOf("APK 복제", "직장 공간", "가상 공간"),
             selectedIndex = selectedSubTab,
             onSelected = { selectedSubTab = it },
             modifier = Modifier.padding(horizontal = 20.dp)
@@ -163,7 +173,7 @@ fun AppCloneScreen(
                 onRemoveWorkProfile = onRemoveWorkProfile
             )
         } else {
-            if (!canInstallPackages) {
+            if (!virtual && !canInstallPackages) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -242,6 +252,13 @@ fun AppCloneScreen(
                         strokeWidth = 3.dp
                     )
                 }
+            } else if (filteredApps.isEmpty()) {
+                Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    Text(
+                        text = if (searchQuery.isBlank()) "표시할 앱이 없어요" else "검색 결과가 없어요",
+                        color = AppTheme.colors.textSecondary
+                    )
+                }
             } else {
                 val navBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
                 LazyColumn(
@@ -262,7 +279,9 @@ fun AppCloneScreen(
                             Column {
                                 InstalledAppListRow(
                                     app = app,
-                                    onClick = { onSelectApp(app) }
+                                    onClick = {
+                                        if (virtual) inspectedPackage = app.packageName else onSelectApp(app)
+                                    }
                                 )
                                 if (index < filteredApps.lastIndex) {
                                     TossHairlineDivider(startIndent = 76.dp)
@@ -273,6 +292,19 @@ fun AppCloneScreen(
                 }
             }
         }
+    }
+
+    inspectedPackage?.let { pkg ->
+        VirtualInspectionSheet(
+            packageName = pkg,
+            inspect = onInspectVirtualApp,
+            onDismiss = { inspectedPackage = null },
+            onConfigureApk = { app ->
+                inspectedPackage = null
+                selectedSubTab = 0
+                onSelectApp(app)
+            }
+        )
     }
 
     if (draft != null) {
@@ -286,6 +318,62 @@ fun AppCloneScreen(
             onDismiss = onDismissDraft,
             onOpenInstallPermissionSettings = onOpenInstallPermissionSettings
         )
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun VirtualInspectionSheet(
+    packageName: String,
+    inspect: suspend (String) -> VirtualAppInspection,
+    onDismiss: () -> Unit,
+    onConfigureApk: (InstalledAppInfo) -> Unit
+) {
+    val inspection by produceState<VirtualAppInspection?>(null, packageName) {
+        value = inspect(packageName)
+    }
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        containerColor = AppTheme.colors.glassSheet,
+        dragHandle = { AppleSheetHandle() }
+    ) {
+        Column(
+            modifier = Modifier.fillMaxWidth().navigationBarsPadding().verticalScroll(rememberScrollState())
+                .padding(horizontal = 22.dp, vertical = 16.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp)
+        ) {
+            when (val result = inspection) {
+                null -> CircularProgressIndicator(color = AppTheme.colors.accent)
+                is VirtualAppInspection.Unavailable ->
+                    Text(result.message, color = AppTheme.colors.danger)
+                is VirtualAppInspection.Details -> {
+                    val app = result.app
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        InstalledAppIcon(packageName = packageName, fallbackLabel = app.appName, size = 50.dp)
+                        Spacer(Modifier.width(14.dp))
+                        Column {
+                            Text(app.appName, style = MaterialTheme.typography.titleLarge, color = AppTheme.colors.textPrimary)
+                            Text(packageName, style = MaterialTheme.typography.bodyMedium, color = AppTheme.colors.textSecondary)
+                        }
+                    }
+                    Text(
+                        text = "APK ${1 + app.splitApkPaths.size}개 · DEX ${result.dexCount}개\n" +
+                            "실행 화면  ${result.entryPoint ?: "찾을 수 없음"}\n" +
+                            "네이티브 라이브러리  ${result.nativeAbis.joinToString().ifEmpty { "감지되지 않음" }}",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = AppTheme.colors.textPrimary
+                    )
+                    Text(
+                        "설치 파일 구성만 확인했어요. 가상 공간 실행은 아직 지원하지 않아요. APK 복제 시 패키지명과 서명이 바뀝니다.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = AppTheme.colors.textSecondary
+                    )
+                    TossPrimaryButton(text = "APK 복제 설정 열기", onClick = { onConfigureApk(app) })
+                }
+            }
+            TossSecondaryButton(text = "다른 앱 고르기", onClick = onDismiss, modifier = Modifier.fillMaxWidth())
+        }
     }
 }
 
