@@ -10,7 +10,8 @@ sealed interface VirtualAppInspection {
         val app: InstalledAppInfo,
         val entryPoint: String?,
         val dexCount: Int,
-        val nativeAbis: Set<String>
+        val nativeAbis: Set<String>,
+        val hasPrivateProviders: Boolean
     ) : VirtualAppInspection
 
     data class Unavailable(val message: String) : VirtualAppInspection
@@ -19,7 +20,7 @@ sealed interface VirtualAppInspection {
         private val dex = Regex("classes[0-9]*[.]dex")
         private val library = Regex("lib/([^/]+)/[^/]+[.]so")
 
-        fun inspect(app: InstalledAppInfo, entryPoint: String?): VirtualAppInspection {
+        fun inspect(app: InstalledAppInfo, entryPoint: String?, hasPrivateProviders: Boolean = false): VirtualAppInspection {
             var dexCount = 0
             val abis = sortedSetOf<String>()
             try {
@@ -37,7 +38,7 @@ sealed interface VirtualAppInspection {
             } catch (_: IOException) {
                 return Unavailable("APK 일부를 읽을 수 없어요. 목록을 새로고침해 주세요.")
             }
-            return Details(app, entryPoint, dexCount, abis)
+            return Details(app, entryPoint, dexCount, abis, hasPrivateProviders)
         }
     }
 }

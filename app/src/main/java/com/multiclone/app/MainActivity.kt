@@ -432,6 +432,7 @@ private fun MultiCloneRoot(
                         onUpdateWebProfile = viewModel::updateWebProfile,
                         onHideWebProfile = { profile -> onSetWebProfileHidden(profile, true) },
                         onPinWebShortcut = viewModel::requestPinWebShortcut,
+                        onPinSpace = viewModel::requestPinSpace,
                         onDeleteWebProfile = viewModel::deleteWebProfile,
                         onNavigateToAppClone = { selectedTab = MainTab.APP_CLONE },
                         onNavigateToWebContainer = { selectedTab = MainTab.WEB_CONTAINER }

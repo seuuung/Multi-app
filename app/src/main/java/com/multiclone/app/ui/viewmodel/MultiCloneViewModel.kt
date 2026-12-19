@@ -15,6 +15,11 @@ import com.multiclone.app.domain.model.CloneStage
 import com.multiclone.app.domain.model.ClonedAppRuntimeStatus
 import com.multiclone.app.domain.model.CompatibilityReport
 import com.multiclone.app.domain.model.InstalledAppInfo
+import com.multiclone.app.domain.model.VirtualSpace
+import androidx.core.content.pm.ShortcutInfoCompat
+import androidx.core.content.pm.ShortcutManagerCompat
+import androidx.core.graphics.drawable.IconCompat
+import androidx.core.graphics.drawable.toBitmap
 import com.multiclone.app.domain.model.UpdateStatus
 import com.multiclone.app.domain.model.UpdateUiState
 import com.multiclone.app.domain.model.WebProfile
@@ -49,7 +54,8 @@ data class SelectedCloneDraft(
     val targetAppName: String,
     val targetPackageName: String,
     val compatibilityReport: CompatibilityReport? = null,
-    val isAnalyzing: Boolean = true
+    val isAnalyzing: Boolean = true,
+    val virtual: Boolean = false
 )
 
 data class RenameCloneDraft(
@@ -527,35 +533,41 @@ class MultiCloneViewModel(
         }
     }
 
+    @Suppress("DEPRECATION")
     suspend fun inspectVirtualApp(packageName: String): VirtualAppInspection = withContext(Dispatchers.IO) {
         try {
             val current = container.installedAppsRepository.getInstalledApp(packageName)
                 ?: return@withContext VirtualAppInspection.Unavailable("앱이 삭제됐어요. 목록을 새로고침해 주세요.")
-            val entry = container.application.packageManager.getLaunchIntentForPackage(packageName)
-                ?.component?.className
-            VirtualAppInspection.inspect(current, entry)
+            val pm = container.application.packageManager
+            val entry = pm.getLaunchIntentForPackage(packageName)?.component?.className
+            val providers = pm.getPackageInfo(packageName, android.content.pm.PackageManager.GET_PROVIDERS).providers
+            VirtualAppInspection.inspect(current, entry, providers.orEmpty().any { !it.exported })
+        } catch (_: android.content.pm.PackageManager.NameNotFoundException) {
+            VirtualAppInspection.Unavailable("앱이 삭제됐어요. 목록을 새로고침해 주세요.")
         } catch (_: SecurityException) {
             VirtualAppInspection.Unavailable("이 앱의 설치 정보를 읽을 권한이 없어요.")
         }
     }
 
-    fun selectAppForClone(app: InstalledAppInfo) {
+    fun selectAppForClone(app: InstalledAppInfo, virtual: Boolean) {
         viewModelScope.launch {
             val nextIdx = container.clonedAppRepository.suggestNextCloneIndex(app.packageName)
             _selectedDraft.value = SelectedCloneDraft(
                 sourceApp = app,
                 suggestedIndex = nextIdx,
                 // 기본 표시 이름은 원본 앱 이름 그대로 설정하며 사용자가 자유롭게 수정 가능
-                targetAppName = app.appName,
-                targetPackageName = "${app.packageName}.mc$nextIdx",
+                targetAppName = if (virtual) "${app.appName} · $nextIdx" else app.appName,
+                targetPackageName = if (virtual) VirtualSpace.newPackage() else "${app.packageName}.mc$nextIdx",
                 compatibilityReport = null,
-                isAnalyzing = true
+                isAnalyzing = !virtual,
+                virtual = virtual
             )
             _cloneProgress.value = CloneProgress()
 
+            if (virtual) return@launch
             val report = container.compatibilityAnalyzer.analyze(app)
             _selectedDraft.update { current ->
-                if (current?.sourceApp?.packageName == app.packageName) {
+                if (current?.sourceApp?.packageName == app.packageName && !current.virtual) {
                     current.copy(compatibilityReport = report, isAnalyzing = false)
                 } else {
                     current
@@ -583,7 +595,8 @@ class MultiCloneViewModel(
             sourcePackageName = draft.sourceApp.packageName,
             targetPackageName = draft.targetPackageName.trim(),
             targetAppName = draft.targetAppName.trim(),
-            cloneIndex = draft.suggestedIndex
+            cloneIndex = draft.suggestedIndex,
+            virtual = draft.virtual
         )
         pendingCloneMetadata = draft.sourceApp to config
 
@@ -609,6 +622,7 @@ class MultiCloneViewModel(
     }
 
     fun openSyncClonedApp(cloned: ClonedAppEntity) {
+        if (VirtualSpace.isInstance(cloned.targetPackageName)) return
         val status = _clonedAppStatuses.value[cloned.targetPackageName]
             ?: ClonedAppRuntimeStatus(isCloneInstalled = true, isSourceInstalled = false)
         _syncDraft.value = SyncCloneDraft(clonedApp = cloned, status = status)
@@ -847,6 +861,23 @@ class MultiCloneViewModel(
             }
             _toastMessages.tryEmit(message)
         }
+    }
+
+    fun requestPinSpace(app: ClonedAppEntity) {
+        if (!VirtualSpace.isInstance(app.targetPackageName)) return
+        val context = container.application
+        val pm = context.packageManager
+        val requested = runCatching {
+            val intent = pm.getLaunchIntentForPackage(app.targetPackageName) ?: return@runCatching false
+            val icon = pm.getApplicationIcon(app.sourcePackageName).toBitmap(144, 144)
+            val shortcut = ShortcutInfoCompat.Builder(context, app.targetPackageName)
+                .setShortLabel(app.targetAppName)
+                .setIcon(IconCompat.createWithBitmap(icon))
+                .setIntent(intent)
+                .build()
+            ShortcutManagerCompat.requestPinShortcut(context, shortcut, null)
+        }.getOrDefault(false)
+        if (!requested) _toastMessages.tryEmit("홈 바로가기를 요청할 수 없어요. 원본 앱과 런처를 확인해 주세요.")
     }
 
     fun requestPinWebShortcut(profile: WebProfile) {

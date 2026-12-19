@@ -1,0 +1,23 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <uses-permission android:name="android.permission.INTERNET" />
+    <queries>
+        <package android:name="com.multiclone.placeholder" />
+    </queries>
+    <application
+        android:name="com.multiclone.space.SpaceApplication"
+        android:appComponentFactory="com.multiclone.space.SpaceFactory"
+        android:allowBackup="false"
+        android:usesCleartextTraffic="false"
+        android:label="MultiClone"
+        android:theme="@android:style/Theme.Material.Light.NoActionBar">
+        <meta-data android:name="source" android:value="com.multiclone.placeholder" />
+        <meta-data android:name="certificate" android:value="sha256:placeholder" />
+        <activity android:name="com.multiclone.space.EntryActivity" android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+        <activity android:name="com.multiclone.space.GuestActivity" android:exported="false" />
+    </application>
+</manifest>

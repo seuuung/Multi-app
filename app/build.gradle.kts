@@ -33,9 +33,18 @@ val hasReleaseSigning = !releaseKeystorePath.isNullOrBlank() &&
     !releaseKeyAlias.isNullOrBlank() &&
     !releaseKeyPassword.isNullOrBlank()
 
+// 원본 앱과 별도 UID로 설치할 작은 실행 패키지. 설치 직전에 기기별 키로 서명한다.
+val spaceTemplate by tasks.registering(Sync::class) {
+    dependsOn(":space:assembleRelease")
+    from(project(":space").layout.buildDirectory.file("outputs/apk/release/space-release-unsigned.apk"))
+    rename { "space.bin" }
+    into(layout.buildDirectory.dir("generated/spaceAssets"))
+}
+
 android {
     namespace = "com.multiclone.app"
     compileSdk = 35
+    sourceSets.getByName("main").assets.srcDir(layout.buildDirectory.dir("generated/spaceAssets"))
 
     defaultConfig {
         applicationId = "com.multiclone.app"
@@ -101,6 +110,15 @@ android {
             )
         }
     }
+}
+
+tasks.named("preBuild") { dependsOn(spaceTemplate) }
+
+tasks.withType<Test>().configureEach {
+    val template = layout.buildDirectory.file("generated/spaceAssets/space.bin")
+    inputs.file(template).withPropertyName("spaceTemplate")
+    dependsOn(spaceTemplate)
+    systemProperty("multiclone.spaceTemplate", template.get().asFile.absolutePath)
 }
 
 dependencies {

@@ -30,6 +30,7 @@ import androidx.compose.material.icons.rounded.Language
 import androidx.compose.material.icons.rounded.MoreHoriz
 import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.PushPin
+import com.multiclone.app.domain.model.VirtualSpace
 import androidx.compose.material.icons.rounded.SystemUpdateAlt
 import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -107,6 +108,7 @@ fun HomeScreen(
     onUpdateWebProfile: (WebProfile, String, String, Boolean) -> Unit,
     onHideWebProfile: (WebProfile) -> Unit,
     onPinWebShortcut: (WebProfile) -> Unit,
+    onPinSpace: (ClonedAppEntity) -> Unit,
     onDeleteWebProfile: (WebProfile) -> Unit,
     onNavigateToAppClone: () -> Unit,
     onNavigateToWebContainer: () -> Unit
@@ -387,7 +389,7 @@ fun HomeScreen(
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     InstalledAppIcon(
-                        packageName = if (installed) targetClone.targetPackageName else targetClone.sourcePackageName,
+                        packageName = if (installed && !VirtualSpace.isInstance(targetClone.targetPackageName)) targetClone.targetPackageName else targetClone.sourcePackageName,
                         fallbackLabel = targetClone.targetAppName,
                         size = 44.dp
                     )
@@ -419,7 +421,17 @@ fun HomeScreen(
                             onLaunchClonedApp(targetClone.targetPackageName)
                         }
                     )
-                    if (status?.isSourceInstalled != false) {
+                    if (VirtualSpace.isInstance(targetClone.targetPackageName)) {
+                        SheetActionItem(
+                            icon = Icons.Rounded.PushPin,
+                            label = "홈 화면에 공간 바로가기 추가",
+                            tint = AppTheme.colors.textPrimary,
+                            onClick = {
+                                actionClonedApp = null
+                                onPinSpace(targetClone)
+                            }
+                        )
+                    } else if (status?.isSourceInstalled != false) {
                         val updateLabel = if (status?.hasSourceUpdate == true && !status.sourceVersionName.isNullOrBlank()) {
                             "원본 최신 버전으로 업데이트 (v${status.sourceVersionName})"
                         } else {
@@ -987,9 +999,12 @@ private fun ClonedAppListRow(
     onClick: () -> Unit,
     onMoreClick: () -> Unit
 ) {
-    val hasUpdate = status?.hasSourceUpdate == true
+    val virtual = VirtualSpace.isInstance(cloned.targetPackageName)
+    val hasUpdate = !virtual && status?.hasSourceUpdate == true
     val subtitleText = when {
         !isInstalled -> "기기에서 제거됨 · 기록 정리 가능"
+        virtual && status?.isSourceInstalled == false -> "가상 공간 · 원본 앱을 다시 설치해 주세요"
+        virtual -> "가상 공간 · ${cloned.sourceAppName}"
         hasUpdate && !status?.sourceVersionName.isNullOrBlank() ->
             "업데이트 가능 · v${status?.installedCloneVersionName ?: cloned.versionName} → v${status?.sourceVersionName}"
         else -> "${cloned.sourceAppName} · v${status?.installedCloneVersionName ?: cloned.versionName}"
@@ -1008,7 +1023,7 @@ private fun ClonedAppListRow(
         verticalAlignment = Alignment.CenterVertically
     ) {
         InstalledAppIcon(
-            packageName = if (isInstalled) cloned.targetPackageName else cloned.sourcePackageName,
+            packageName = if (isInstalled && !virtual) cloned.targetPackageName else cloned.sourcePackageName,
             fallbackLabel = cloned.targetAppName,
             size = 44.dp
         )

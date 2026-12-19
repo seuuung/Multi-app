@@ -8,7 +8,15 @@ data class ManifestPatchRequest(
      * null이 아닌 경우에만 <application android:label>을 문자열로 덮어씁니다.
      * 원본 앱 이름을 그대로 유지하려면 null을 전달합니다.
      */
-    val customAppLabel: String? = null
+    val customAppLabel: String? = null,
+    val spaceSource: SpaceSource? = null
+)
+
+data class SpaceSource(
+    val packageName: String,
+    val certificate: String,
+    val usesInternet: Boolean,
+    val activities: List<String>
 )
 
 data class ManifestPatchSummary(
@@ -41,6 +49,26 @@ class ManifestPatcher {
     fun patch(manifestBytes: ByteArray, request: ManifestPatchRequest): ManifestPatchResult {
         val doc = BinaryXmlDocument.parse(manifestBytes)
         val startElements = doc.chunks.filterIsInstance<StartElementChunk>()
+
+        request.spaceSource?.let { source ->
+            require(source.certificate.matches(Regex("sha256:[0-9a-f]{64}")))
+            var replaced = 0
+            for (element in startElements) {
+                val tag = doc.getString(element.nameIndex)
+                if (tag != "package" && tag != "meta-data") continue
+                for (attr in element.attributes) {
+                    val replacement = when (doc.getStringAttributeValue(attr)) {
+                        "com.multiclone.placeholder" -> source.packageName
+                        "sha256:placeholder" -> source.certificate
+                        else -> continue
+                    }
+                    doc.setStringAttribute(attr, replacement)
+                    replaced++
+                }
+            }
+            check(replaced == 3) { "실행 패키지에서 원본 앱 연결 정보를 찾지 못했어요." }
+            configureSpaceComponents(doc, source)
+        }
 
         // 1차 스캔: 매니페스트에 선언된 커스텀 <permission> 수집
         val declaredPermissions = mutableSetOf<String>()
@@ -280,6 +308,34 @@ class ManifestPatcher {
             }
         }
         return result
+    }
+
+    private fun configureSpaceComponents(doc: BinaryXmlDocument, source: SpaceSource) {
+        fun indexOf(tag: String, name: String) = doc.chunks.indexOfFirst {
+            it is StartElementChunk && doc.getString(it.nameIndex) == tag &&
+                findAndroidAttribute(doc, it, "name", AxmlConstants.ATTR_ID_NAME)
+                    ?.let(doc::getStringAttributeValue) == name
+        }.also { index ->
+            check(index >= 0 && doc.chunks.getOrNull(index + 1)?.type == AxmlConstants.RES_XML_END_ELEMENT_TYPE)
+        }
+
+        if (!source.usesInternet) {
+            val i = indexOf("uses-permission", "android.permission.INTERNET")
+            doc.chunks.subList(i, i + 2).clear()
+        }
+
+        // 앱 내부의 명시적 화면 이동만 지원한다. 원본의 외부 인텐트 필터는 복사하지 않는다.
+        val index = indexOf("activity", "com.multiclone.space.GuestActivity")
+        val template = doc.chunks[index] as StartElementChunk
+        check(template.attributes.any { doc.getString(it.nameIndex) == "exported" && it.valueData == 0 })
+        val end = doc.chunks[index + 1]
+        val screens = source.activities.flatMap { className ->
+            val screen = template.copy(attributes = template.attributes.map { it.copy() }.toMutableList())
+            val name = checkNotNull(findAndroidAttribute(doc, screen, "name", AxmlConstants.ATTR_ID_NAME))
+            doc.setStringAttribute(name, className)
+            listOf(screen, end)
+        }
+        doc.chunks.addAll(index + 2, screens)
     }
 
     private fun findAndroidAttribute(

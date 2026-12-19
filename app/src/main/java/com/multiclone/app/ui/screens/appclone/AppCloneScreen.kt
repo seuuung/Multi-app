@@ -61,6 +61,7 @@ import com.multiclone.app.domain.model.InstalledAppInfo
 import com.multiclone.app.domain.model.WorkProfileAppInfo
 import com.multiclone.app.domain.model.WorkProfileUiState
 import com.multiclone.app.engine.virtual.VirtualAppInspection
+import com.multiclone.app.domain.model.VirtualSpace
 import com.multiclone.app.ui.components.AppleChevron
 import com.multiclone.app.ui.components.AppleLargeHeader
 import com.multiclone.app.ui.components.AppleSearchBar
@@ -89,7 +90,7 @@ fun AppCloneScreen(
     onRefresh: () -> Unit,
     onRefreshWorkProfile: () -> Unit,
     onToggleSystemApps: (Boolean) -> Unit,
-    onSelectApp: (InstalledAppInfo) -> Unit,
+    onSelectApp: (InstalledAppInfo, Boolean) -> Unit,
     onInspectVirtualApp: suspend (String) -> VirtualAppInspection,
     onUpdateTargetName: (String) -> Unit,
     onUpdateTargetPackage: (String) -> Unit,
@@ -128,12 +129,12 @@ fun AppCloneScreen(
         AppleLargeHeader(
             title = when (selectedSubTab) {
                 1 -> "직장 공간"
-                2 -> "앱 사전 점검"
+                2 -> "가상 공간"
                 else -> "앱 복제"
             },
             subtitle = when (selectedSubTab) {
                 1 -> "Android 공식 프로필에서 원본 앱 사용"
-                2 -> "점검할 앱을 선택하세요 · 가상 실행 미지원"
+                2 -> "독립 공간에서 실행할 원본 앱을 선택하세요"
                 else -> "설치된 앱 ${filteredApps.size}개"
             },
             trailing = {
@@ -280,7 +281,7 @@ fun AppCloneScreen(
                                 InstalledAppListRow(
                                     app = app,
                                     onClick = {
-                                        if (virtual) inspectedPackage = app.packageName else onSelectApp(app)
+                                        if (virtual) inspectedPackage = app.packageName else onSelectApp(app, false)
                                     }
                                 )
                                 if (index < filteredApps.lastIndex) {
@@ -299,10 +300,10 @@ fun AppCloneScreen(
             packageName = pkg,
             inspect = onInspectVirtualApp,
             onDismiss = { inspectedPackage = null },
-            onConfigureApk = { app ->
+            onConfigure = { app, useSpace ->
                 inspectedPackage = null
-                selectedSubTab = 0
-                onSelectApp(app)
+                if (!useSpace) selectedSubTab = 0
+                onSelectApp(app, useSpace)
             }
         )
     }
@@ -327,7 +328,7 @@ private fun VirtualInspectionSheet(
     packageName: String,
     inspect: suspend (String) -> VirtualAppInspection,
     onDismiss: () -> Unit,
-    onConfigureApk: (InstalledAppInfo) -> Unit
+    onConfigure: (InstalledAppInfo, Boolean) -> Unit
 ) {
     val inspection by produceState<VirtualAppInspection?>(null, packageName) {
         value = inspect(packageName)
@@ -364,12 +365,29 @@ private fun VirtualInspectionSheet(
                         style = MaterialTheme.typography.bodyMedium,
                         color = AppTheme.colors.textPrimary
                     )
+                    val problem = when {
+                        android.os.Build.VERSION.SDK_INT < 30 -> "Android 11 이상에서 사용할 수 있어요."
+                        VirtualSpace.isInstance(packageName) -> "공간 대신 원본 앱을 선택해 주세요."
+                        result.entryPoint == null || result.dexCount == 0 -> "실행 가능한 시작 화면을 찾지 못했어요."
+                        else -> null
+                    }
                     Text(
-                        "설치 파일 구성만 확인했어요. 가상 공간 실행은 아직 지원하지 않아요. APK 복제 시 패키지명과 서명이 바뀝니다.",
+                        problem ?: "실험 기능 · 공간마다 별도 실행 앱을 설치합니다. 원본은 그대로 두세요. 여러 화면 이동, 로그인, 알림 등은 작동하지 않을 수 있어요.",
                         style = MaterialTheme.typography.bodyMedium,
                         color = AppTheme.colors.textSecondary
                     )
-                    TossPrimaryButton(text = "APK 복제 설정 열기", onClick = { onConfigureApk(app) })
+                    if (problem == null) {
+                        if (result.hasPrivateProviders) {
+                            Text(
+                                "원본 전용 데이터 제공자가 있어요. 해당 기능이 필요하면 시작 중 종료될 수 있어요.",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = AppTheme.colors.danger
+                            )
+                        }
+                        TossPrimaryButton(text = "가상 공간 만들기", onClick = { onConfigure(app, true) })
+                    }
+                    TossSecondaryButton(text = "APK 복제 설정 열기", onClick = { onConfigure(app, false) },
+                        modifier = Modifier.fillMaxWidth())
                 }
             }
             TossSecondaryButton(text = "다른 앱 고르기", onClick = onDismiss, modifier = Modifier.fillMaxWidth())
@@ -511,14 +529,15 @@ private fun CloneConfigBottomSheet(
 
             // 입력 필드
             TossTextField(
-                label = "복제 앱 이름",
+                label = if (draft.virtual) "가상 공간 이름" else "복제 앱 이름",
                 value = draft.targetAppName,
                 onValueChange = onUpdateTargetName,
                 enabled = !isRunning,
-                helperText = "기본값은 원본 앱 이름 그대로이며 원하면 바꿀 수 있어요."
+                helperText = if (draft.virtual) "원본과 별도 저장소를 사용해요. 원본 앱이 설치되어 있어야 합니다."
+                    else "기본값은 원본 앱 이름 그대로이며 원하면 바꿀 수 있어요."
             )
 
-            TossTextField(
+            if (!draft.virtual) TossTextField(
                 label = "복제 패키지명",
                 value = draft.targetPackageName,
                 onValueChange = onUpdateTargetPackage,
@@ -591,7 +610,11 @@ private fun CloneConfigBottomSheet(
                     )
                 } else {
                     TossPrimaryButton(
-                        text = if (isRunning) "복제 처리 중..." else "복제하고 설치하기",
+                        text = when {
+                            isRunning -> "설치 준비 중..."
+                            draft.virtual -> "공간 설치하기"
+                            else -> "복제하고 설치하기"
+                        },
                         enabled = !isRunning && !draft.isAnalyzing,
                         onClick = onStartClone
                     )
