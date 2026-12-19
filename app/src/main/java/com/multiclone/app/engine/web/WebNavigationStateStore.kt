@@ -429,6 +429,20 @@ class WebNavigationStateStore internal constructor(
         }
     }
 
+    fun toolbarMode(profileKey: String): WebToolbarMode? {
+        val value = storage.getString(TOOLBAR_PREFIX + profileKey)
+        if (value == "session") return null
+        return WebToolbarMode.entries.find { it.name == value } ?: WebToolbarMode.AUTO
+    }
+
+    fun saveToolbarMode(profileKey: String, mode: WebToolbarMode?) {
+        storage.putString(TOOLBAR_PREFIX + profileKey, mode?.name ?: "session")
+    }
+
+    fun clearToolbarMode(profileKey: String) {
+        storage.remove(TOOLBAR_PREFIX + profileKey)
+    }
+
     fun clearState(profileKey: String) {
         if (profileKey.isBlank()) return
         lastSavedByProfile.remove(profileKey)
@@ -442,6 +456,14 @@ class WebNavigationStateStore internal constructor(
     fun purgeOrphanedStates(validProfileKeys: Set<String>): Int {
         var purged = 0
         for (rawKey in storage.getAllKeys()) {
+            if (rawKey.startsWith(TOOLBAR_PREFIX)) {
+                val key = rawKey.removePrefix(TOOLBAR_PREFIX)
+                if (key !in validProfileKeys) {
+                    clearToolbarMode(key)
+                    purged++
+                }
+                continue
+            }
             if (!rawKey.startsWith(KEY_PREFIX)) continue
             val profileKey = rawKey.removePrefix(KEY_PREFIX)
             if (profileKey !in validProfileKeys) {
@@ -508,6 +530,7 @@ class WebNavigationStateStore internal constructor(
         blobGenerationByProfile[profileKey]?.get() ?: 0L
 
     companion object {
+        private const val TOOLBAR_PREFIX = "toolbar_mode_"
         private const val KEY_PREFIX = "nav_state_"
         private const val BLOB_DIR_NAME = "web_nav_state"
         private const val ENCRYPTED_JSON_PREFIX = "enc:v1:"

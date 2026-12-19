@@ -913,6 +913,7 @@ class MultiCloneViewModel(
             }
             // 6. Room DB 프로필 레코드 삭제
             container.webProfileRepository.deleteProfile(profile.id)
+            container.webNavigationStateStore.clearToolbarMode(profile.profileKey)
             refreshSettings()
             val message = if (profileDeleted) {
                 "'${profile.displayName}' 프로필과 모든 세션·탐색 기록이 삭제되었습니다."

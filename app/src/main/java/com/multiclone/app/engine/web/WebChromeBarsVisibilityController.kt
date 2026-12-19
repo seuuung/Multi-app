@@ -16,6 +16,13 @@ class WebChromeBarsVisibilityController(
     var areBarsVisible: Boolean = true
         private set
 
+    val hideProgress: Float
+        get() = if (areBarsVisible) {
+            (-accumulatedTouchDy / hideDistancePx).coerceIn(0f, 1f)
+        } else {
+            1f - (accumulatedTouchDy / showDistancePx).coerceIn(0f, 1f)
+        }
+
     private var hasActiveTouch: Boolean = false
     private var isMultiTouch: Boolean = false
     private var lastTouchX: Float = 0f
@@ -95,9 +102,7 @@ class WebChromeBarsVisibilityController(
             return forceShow()
         }
         if (scrollY <= topRevealScrollYPx) {
-            areBarsVisible = true
-            accumulatedNativeDy = 0
-            return true
+            return forceShow()
         }
         if (hasActiveTouch) {
             return areBarsVisible

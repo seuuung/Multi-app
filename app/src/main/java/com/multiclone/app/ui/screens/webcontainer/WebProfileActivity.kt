@@ -40,6 +40,16 @@ import androidx.fragment.app.FragmentActivity
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.layout.displayCutoutPadding
+import androidx.compose.foundation.layout.systemGestures
+import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.runtime.saveable.rememberSaveable
+import com.multiclone.app.engine.web.WebToolbarMode
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -71,7 +81,6 @@ import androidx.compose.material.icons.rounded.GppGood
 import androidx.compose.material.icons.rounded.GppMaybe
 import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.MoreHoriz
-import androidx.compose.material.icons.rounded.PhoneAndroid
 import androidx.compose.material.icons.rounded.PushPin
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
@@ -638,33 +647,61 @@ class WebProfileActivity : FragmentActivity(), PurgeableWebWindow {
                 )
             }
         }
+        val savedMode = remember(profile.profileKey) { navigationStateStore.toolbarMode(profile.profileKey) }
+        var persistMode by rememberSaveable(profile.profileKey) { mutableStateOf(savedMode != null) }
+        var mode by rememberSaveable(profile.profileKey) { mutableStateOf(savedMode ?: WebToolbarMode.AUTO) }
+        var beforeFullscreen by rememberSaveable(profile.profileKey) { mutableStateOf(WebToolbarMode.AUTO) }
+        var choosingMode by remember { mutableStateOf(false) }
+        var revealed by remember { mutableStateOf(false) }
+        val keyboardVisible = WindowInsets.ime.getBottom(density) > 0
+        val autoProgress = remember { mutableFloatStateOf(0f) }
         var areChromeBarsVisible by remember { mutableStateOf(true) }
         val forceShowBars: () -> Unit = {
             areChromeBarsVisible = barsVisibilityController.forceShow()
+            autoProgress.floatValue = 0f
         }
-        val effectiveBarsVisible = areChromeBarsVisible ||
-            isEditingAddress ||
-            showMoreToolsSheet ||
-            showAdBlockSheet ||
-            !isMultiProfileSupported
-
-        // Zero-Relayout GPU 바 전환: WebView 크기는 고정한 채 단일 스프링 애니메이션으로 상·하단 바만 이동
-        val topBarHeightDp = if (isEditingAddress) 50.dp else 46.dp
-        val bottomBarHeightDp = 44.dp
+        val selectMode: (WebToolbarMode) -> Unit = { next ->
+            if (next == WebToolbarMode.FULLSCREEN && mode != next) beforeFullscreen = mode
+            mode = next
+            if (persistMode) navigationStateStore.saveToolbarMode(profile.profileKey, next)
+            revealed = false
+            showMoreToolsSheet = false
+            choosingMode = false
+            forceShowBars()
+        }
+        var previousHost by remember(profile.url) { mutableStateOf(AdBlockFilterParser.extractHost(profile.url)) }
+        var revealOrigin by remember { mutableStateOf(false) }
+        LaunchedEffect(currentHost) {
+            revealOrigin = currentHost != null && currentHost != previousHost
+            if (currentHost != null) previousHost = currentHost
+            if (revealOrigin) {
+                kotlinx.coroutines.delay(3500)
+                revealOrigin = false
+            }
+        }
+        val showOrigin = revealOrigin || keyboardVisible || pendingGeolocationRequest != null
+        val layout = mode.layout(areChromeBarsVisible, revealed, isEditingAddress, keyboardVisible, showOrigin)
+        val followDrag = mode == WebToolbarMode.AUTO && !revealed && !isEditingAddress &&
+            !showMoreToolsSheet && !showAdBlockSheet && !keyboardVisible
+        val topBarHeightDp = if (isEditingAddress) 50.dp else 48.dp
+        val bottomBarHeightDp = 48.dp
         val topBarHeightPx = with(density) { topBarHeightDp.toPx() }
         val bottomBarHeightPx = with(density) { bottomBarHeightDp.toPx() }
         val topHideProgressState = animateFloatAsState(
-            targetValue = if (effectiveBarsVisible) 0f else 1f,
-            animationSpec = spring(dampingRatio = 0.88f, stiffness = 460f),
+            targetValue = if (followDrag && !showOrigin) autoProgress.floatValue else if (layout.top) 0f else 1f,
+            animationSpec = spring(dampingRatio = 1f, stiffness = 460f),
             label = "topBarHideProgress"
         )
         val bottomHideProgressState = animateFloatAsState(
-            targetValue = if (effectiveBarsVisible && !isEditingAddress) 0f else 1f,
-            animationSpec = spring(dampingRatio = 0.88f, stiffness = 460f),
+            targetValue = if (followDrag) autoProgress.floatValue else if (layout.bottom) 0f else 1f,
+            animationSpec = spring(dampingRatio = 1f, stiffness = 460f),
             label = "bottomBarHideProgress"
         )
         val isTopBarMounted by remember { derivedStateOf { topHideProgressState.value < 0.99f } }
         val isBottomBarMounted by remember { derivedStateOf { bottomHideProgressState.value < 0.99f } }
+
+        val reserveTop by remember { derivedStateOf { topHideProgressState.value <= 0.01f } }
+        val reserveBottom by remember { derivedStateOf { bottomHideProgressState.value <= 0.01f } }
 
         val submitAddress: () -> Unit = {
             val resolved = WebUrlResolver.resolveInput(addressField.text)
@@ -717,9 +754,12 @@ class WebProfileActivity : FragmentActivity(), PurgeableWebWindow {
             }
         }
 
-        LaunchedEffect(fullscreenCustomView) {
+        val immersive = fullscreenCustomView != null || (mode == WebToolbarMode.FULLSCREEN &&
+            !revealed && !isEditingAddress && !showMoreToolsSheet && !showAdBlockSheet &&
+            !showOrigin && popupOverlayWebView == null)
+        LaunchedEffect(immersive) {
             val controller = WindowCompat.getInsetsController(window, window.decorView)
-            if (fullscreenCustomView != null) {
+            if (immersive) {
                 controller.systemBarsBehavior =
                     WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
                 controller.hide(WindowInsetsCompat.Type.systemBars())
@@ -731,7 +771,7 @@ class WebProfileActivity : FragmentActivity(), PurgeableWebWindow {
         BackHandler(
             enabled = fullscreenCustomView != null ||
                 popupOverlayWebView != null ||
-                isEditingAddress ||
+                isEditingAddress || mode == WebToolbarMode.FULLSCREEN || revealed ||
                 canGoBack
         ) {
             when {
@@ -753,6 +793,8 @@ class WebProfileActivity : FragmentActivity(), PurgeableWebWindow {
                     isEditingAddress = false
                     keyboardController?.hide()
                 }
+                mode == WebToolbarMode.FULLSCREEN -> selectMode(beforeFullscreen)
+                revealed -> revealed = false
                 else -> navigateBackSkippingInterstitial(webViewRef)
             }
         }
@@ -761,6 +803,7 @@ class WebProfileActivity : FragmentActivity(), PurgeableWebWindow {
         Column(
             modifier = Modifier
                 .fillMaxSize()
+                .displayCutoutPadding()
                 .imePadding()
         ) {
             // 상태바 안전 영역 (상단 바가 숨겨져도 상태바 아이콘과 웹페이지 경계를 깔끔하게 유지)
@@ -787,7 +830,7 @@ class WebProfileActivity : FragmentActivity(), PurgeableWebWindow {
                 }
             }
 
-            // 고정 크기 본문 영역: WebView는 리사이즈(Reflow) 없이 GPU translationY로만 이동
+            // 표시 상태 전환 시에만 본문 높이를 바꿔 웹의 고정 하단 컨트롤을 가리지 않는다.
             Box(
                 modifier = Modifier
                     .weight(1f)
@@ -798,8 +841,12 @@ class WebProfileActivity : FragmentActivity(), PurgeableWebWindow {
             AndroidView(
                 modifier = Modifier
                     .fillMaxSize()
+                    .padding(
+                        top = if (reserveTop) topBarHeightDp else 0.dp,
+                        bottom = if (reserveBottom) bottomBarHeightDp else 0.dp
+                    )
                     .graphicsLayer {
-                        translationY = (1f - topHideProgressState.value) * topBarHeightPx
+                        translationY = if (reserveTop) 0f else (1f - topHideProgressState.value) * topBarHeightPx
                     },
                 factory = { ctx ->
                     val usePreloaded = !consumedPreloadedSnapshot && webViewRecreationKey == 0
@@ -906,6 +953,7 @@ class WebProfileActivity : FragmentActivity(), PurgeableWebWindow {
                                 val forceBar = isEditingAddress || showMoreToolsSheet || showAdBlockSheet
                                 when (event.actionMasked) {
                                     MotionEvent.ACTION_DOWN -> {
+                                        revealed = false
                                         lastUserTouchAtMs = SystemClock.elapsedRealtime()
                                         barsVisibilityController.onTouchDown(event.rawX, event.rawY)
                                     }
@@ -931,6 +979,7 @@ class WebProfileActivity : FragmentActivity(), PurgeableWebWindow {
                                         barsVisibilityController.onTouchUpOrCancel()
                                     }
                                 }
+                                autoProgress.floatValue = barsVisibilityController.hideProgress
                             }
                             false
                         }
@@ -945,6 +994,7 @@ class WebProfileActivity : FragmentActivity(), PurgeableWebWindow {
                                 oldScrollY = oldScrollY,
                                 forceVisible = forceBar
                             )
+                            autoProgress.floatValue = barsVisibilityController.hideProgress
                             if (areChromeBarsVisible != nextVisible) {
                                 areChromeBarsVisible = nextVisible
                             }
@@ -1680,7 +1730,7 @@ class WebProfileActivity : FragmentActivity(), PurgeableWebWindow {
             }
 
             // 분리된 슬림 프로스트 상단 바 (GPU translationY/alpha 전환 · 숨김 완료 시 터치 미점유)
-            if (isTopBarMounted) {
+            if (isTopBarMounted || isEditingAddress) {
                 WebChromeTopBar(
                     modifier = Modifier
                         .align(Alignment.TopCenter)
@@ -1703,8 +1753,13 @@ class WebProfileActivity : FragmentActivity(), PurgeableWebWindow {
                     displayHost = displayHost,
                     isAdBlockActiveOnSite = isAdBlockActiveOnSite,
                     onOpenAdBlockSheet = { showAdBlockSheet = true },
-                    onReload = { webViewRef?.reload() },
-                    onClose = onClose
+                    loading = isLoadingState.value,
+                    onReload = {
+                        if (isLoadingState.value) {
+                            webViewRef?.stopLoading()
+                            isLoadingState.value = false
+                        } else webViewRef?.reload()
+                    }
                 )
             }
 
@@ -1714,17 +1769,29 @@ class WebProfileActivity : FragmentActivity(), PurgeableWebWindow {
                     .align(Alignment.TopCenter)
                     .fillMaxWidth()
                     .graphicsLayer {
+                        alpha = 1f - topHideProgressState.value
                         translationY = (1f - topHideProgressState.value) * topBarHeightPx
                     }
             ) {
                 WebLoadingProgressBar(
                     isLoading = { isLoadingState.value },
                     progress = { loadProgressState.floatValue },
-                    showIdleDivider = effectiveBarsVisible
+                    showIdleDivider = layout.top
                 )
             }
 
-            // 분리된 대칭 슬림 프로스트 하단 탐색 바 (GPU translationY/alpha 전환 · 뒤로/앞으로 우측 배치)
+            if (layout.handle && !isBottomBarMounted && popupOverlayWebView == null && fullscreenCustomView == null) {
+                val extraGestureInset = with(density) {
+                    (WindowInsets.systemGestures.getBottom(this) - WindowInsets.navigationBars.getBottom(this))
+                        .coerceAtLeast(0).toDp()
+                }
+                ToolbarHandle(
+                    Modifier.align(Alignment.BottomCenter).padding(bottom = extraGestureInset)
+                ) {
+                    revealed = true
+                    forceShowBars()
+                }
+            }
             if (isBottomBarMounted) {
                 WebChromeBottomBar(
                     modifier = Modifier
@@ -1736,16 +1803,12 @@ class WebProfileActivity : FragmentActivity(), PurgeableWebWindow {
                         },
                     canGoBack = canGoBack,
                     canGoForward = canGoForward,
-                    desktopMode = desktopMode,
                     onHome = navigateToProfileHome,
-                    onToggleDesktopMode = {
-                        desktopMode = !desktopMode
-                        webViewRef?.let { wv ->
-                            applyUserAgent(wv, desktopMode)
-                            wv.reload()
-                        }
+                    onSearch = { isEditingAddress = true },
+                    onOpenMore = {
+                        choosingMode = false
+                        showMoreToolsSheet = true
                     },
-                    onOpenMore = { showMoreToolsSheet = true },
                     onBack = {
                         forceShowBars()
                         navigateBackSkippingInterstitial(webViewRef)
@@ -1911,7 +1974,9 @@ class WebProfileActivity : FragmentActivity(), PurgeableWebWindow {
 
         if (showMoreToolsSheet) {
             ModalBottomSheet(
-                onDismissRequest = { showMoreToolsSheet = false },
+                onDismissRequest = {
+                    if (choosingMode) choosingMode = false else showMoreToolsSheet = false
+                },
                 sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
                 containerColor = AppTheme.colors.glassSheet,
                 shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
@@ -1920,9 +1985,17 @@ class WebProfileActivity : FragmentActivity(), PurgeableWebWindow {
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
+                        .verticalScroll(rememberScrollState())
                         .navigationBarsPadding()
                         .padding(horizontal = 20.dp, vertical = 8.dp)
                 ) {
+                    if (choosingMode) {
+                        ToolbarSettings(mode, persistMode, { save ->
+                            persistMode = save
+                            navigationStateStore.saveToolbarMode(profile.profileKey, mode.takeIf { save })
+                        }, selectMode)
+                        return@Column
+                    }
                     Text(
                         text = profile.displayName,
                         style = MaterialTheme.typography.titleLarge,
@@ -1931,6 +2004,37 @@ class WebProfileActivity : FragmentActivity(), PurgeableWebWindow {
                         overflow = TextOverflow.Ellipsis
                     )
                     Spacer(modifier = Modifier.height(12.dp))
+                    TossHairlineDivider()
+
+                    Text(
+                        text = displayHost,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = AppTheme.colors.textSecondary
+                    )
+                    Row(
+                        Modifier.fillMaxWidth().clickable { choosingMode = true }
+                            .padding(horizontal = 6.dp, vertical = 15.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text("툴바 표시 설정", Modifier.weight(1f), color = AppTheme.colors.textPrimary)
+                        Text(mode.label, color = AppTheme.colors.accent)
+                    }
+                    Row(
+                        Modifier.fillMaxWidth().clickable {
+                            desktopMode = !desktopMode
+                            showMoreToolsSheet = false
+                            webViewRef?.let { view ->
+                                applyUserAgent(view, desktopMode)
+                                view.reload()
+                            }
+                        }.padding(horizontal = 6.dp, vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(Icons.Rounded.Computer, null, tint = AppTheme.colors.textPrimary, modifier = Modifier.size(21.dp))
+                        Spacer(Modifier.width(14.dp))
+                        Text("데스크톱 모드", Modifier.weight(1f), color = AppTheme.colors.textPrimary)
+                        Switch(checked = desktopMode, onCheckedChange = null)
+                    }
                     TossHairlineDivider()
 
                     if (allowPinShortcut) {
@@ -2229,8 +2333,8 @@ class WebProfileActivity : FragmentActivity(), PurgeableWebWindow {
         displayHost: String,
         isAdBlockActiveOnSite: Boolean,
         onOpenAdBlockSheet: () -> Unit,
-        onReload: () -> Unit,
-        onClose: () -> Unit
+        loading: Boolean,
+        onReload: () -> Unit
     ) {
         Column(
             modifier = modifier
@@ -2330,21 +2434,22 @@ class WebProfileActivity : FragmentActivity(), PurgeableWebWindow {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(46.dp)
+                        .height(48.dp)
                         .padding(start = 12.dp, end = 6.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Row(
                         modifier = Modifier
                             .weight(1f)
-                            .height(34.dp)
+                            .height(48.dp)
+                            .padding(vertical = 2.dp)
                             .frostedGlass(
                                 shape = CircleShape,
                                 containerColor = AppTheme.colors.glassSurfaceElevated,
                                 borderWidth = 0.65.dp
                             )
                             .clickable(onClick = onStartAddressEdit)
-                            .padding(horizontal = 12.dp),
+                            .padding(start = 12.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Box(
@@ -2359,61 +2464,25 @@ class WebProfileActivity : FragmentActivity(), PurgeableWebWindow {
                             style = MaterialTheme.typography.labelMedium,
                             color = AppTheme.colors.textPrimary,
                             maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f)
+                            modifier = Modifier.weight(1f).horizontalScroll(
+                                rememberScrollState(), reverseScrolling = true
+                            )
                         )
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Icon(
-                            imageVector = Icons.Rounded.Search,
-                            contentDescription = "주소 입력 또는 검색",
-                            tint = AppTheme.colors.textTertiary,
-                            modifier = Modifier.size(15.dp)
-                        )
+                        IconButton(onClick = onOpenAdBlockSheet, modifier = Modifier.size(48.dp)) {
+                            Icon(
+                                imageVector = if (isAdBlockActiveOnSite) Icons.Rounded.GppGood else Icons.Rounded.GppMaybe,
+                                contentDescription = "광고 차단 설정",
+                                tint = if (isAdBlockActiveOnSite) AppTheme.colors.accent else AppTheme.colors.textSecondary,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
                     }
-
-                    Spacer(modifier = Modifier.width(4.dp))
-
-                    IconButton(
-                        onClick = onOpenAdBlockSheet,
-                        modifier = Modifier.size(34.dp)
-                    ) {
+                    IconButton(onClick = onReload, modifier = Modifier.size(48.dp)) {
                         Icon(
-                            imageVector = if (isAdBlockActiveOnSite) {
-                                Icons.Rounded.GppGood
-                            } else {
-                                Icons.Rounded.GppMaybe
-                            },
-                            contentDescription = "광고 차단 설정",
-                            tint = if (isAdBlockActiveOnSite) {
-                                AppTheme.colors.accent
-                            } else {
-                                AppTheme.colors.textTertiary
-                            },
-                            modifier = Modifier.size(19.dp)
-                        )
-                    }
-
-                    IconButton(
-                        onClick = onReload,
-                        modifier = Modifier.size(34.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Refresh,
-                            contentDescription = "새로고침",
-                            tint = AppTheme.colors.textSecondary,
-                            modifier = Modifier.size(19.dp)
-                        )
-                    }
-
-                    IconButton(
-                        onClick = onClose,
-                        modifier = Modifier.size(34.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Close,
-                            contentDescription = "닫기",
-                            tint = AppTheme.colors.textSecondary,
-                            modifier = Modifier.size(19.dp)
+                            imageVector = if (loading) Icons.Rounded.Close else Icons.Rounded.Refresh,
+                            contentDescription = if (loading) "불러오기 중지" else "새로고침",
+                            tint = AppTheme.colors.textPrimary,
+                            modifier = Modifier.size(20.dp)
                         )
                     }
                 }
@@ -2426,9 +2495,8 @@ class WebProfileActivity : FragmentActivity(), PurgeableWebWindow {
         modifier: Modifier = Modifier,
         canGoBack: Boolean,
         canGoForward: Boolean,
-        desktopMode: Boolean,
         onHome: () -> Unit,
-        onToggleDesktopMode: () -> Unit,
+        onSearch: () -> Unit,
         onOpenMore: () -> Unit,
         onBack: () -> Unit,
         onForward: () -> Unit
@@ -2442,48 +2510,15 @@ class WebProfileActivity : FragmentActivity(), PurgeableWebWindow {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(44.dp)
+                    .height(48.dp)
                     .padding(horizontal = 8.dp),
-                horizontalArrangement = Arrangement.SpaceEvenly,
+                horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 IconButton(
-                    onClick = onHome,
-                    modifier = Modifier.size(38.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Home,
-                        contentDescription = "프로필 홈으로 이동",
-                        tint = AppTheme.colors.textPrimary,
-                        modifier = Modifier.size(21.dp)
-                    )
-                }
-                IconButton(
-                    onClick = onToggleDesktopMode,
-                    modifier = Modifier.size(38.dp)
-                ) {
-                    Icon(
-                        imageVector = if (desktopMode) Icons.Rounded.Computer else Icons.Rounded.PhoneAndroid,
-                        contentDescription = if (desktopMode) "데스크톱 모드" else "모바일 모드",
-                        tint = if (desktopMode) AppTheme.colors.accent else AppTheme.colors.textSecondary,
-                        modifier = Modifier.size(19.dp)
-                    )
-                }
-                IconButton(
-                    onClick = onOpenMore,
-                    modifier = Modifier.size(38.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.MoreHoriz,
-                        contentDescription = "더보기",
-                        tint = AppTheme.colors.textSecondary,
-                        modifier = Modifier.size(20.dp)
-                    )
-                }
-                IconButton(
                     onClick = onBack,
                     enabled = canGoBack,
-                    modifier = Modifier.size(38.dp)
+                    modifier = Modifier.size(48.dp)
                 ) {
                     Icon(
                         imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
@@ -2495,12 +2530,45 @@ class WebProfileActivity : FragmentActivity(), PurgeableWebWindow {
                 IconButton(
                     onClick = onForward,
                     enabled = canGoForward,
-                    modifier = Modifier.size(38.dp)
+                    modifier = Modifier.size(48.dp)
                 ) {
                     Icon(
                         imageVector = Icons.AutoMirrored.Rounded.ArrowForward,
                         contentDescription = "앞으로",
                         tint = if (canGoForward) AppTheme.colors.textPrimary else AppTheme.colors.textTertiary.copy(alpha = 0.4f),
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
+                IconButton(
+                    onClick = onHome,
+                    modifier = Modifier.size(48.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Home,
+                        contentDescription = "프로필 홈으로 이동",
+                        tint = AppTheme.colors.textPrimary,
+                        modifier = Modifier.size(21.dp)
+                    )
+                }
+                IconButton(
+                    onClick = onSearch,
+                    modifier = Modifier.size(48.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Search,
+                        contentDescription = "주소 입력 또는 검색",
+                        tint = AppTheme.colors.textPrimary,
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
+                IconButton(
+                    onClick = onOpenMore,
+                    modifier = Modifier.size(48.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.MoreHoriz,
+                        contentDescription = "더보기",
+                        tint = AppTheme.colors.textSecondary,
                         modifier = Modifier.size(20.dp)
                     )
                 }

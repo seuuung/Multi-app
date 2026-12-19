@@ -12,6 +12,7 @@ class WebNavigationStateStoreTest {
     private class FakeStorage : NavigationKeyValueStorage {
         private val map = mutableMapOf<String, String>()
         var putCount: Int = 0
+        override fun getAllKeys(): Set<String> = map.keys.toSet()
         override fun getString(key: String): String? = map[key]
         override fun putString(key: String, value: String) {
             putCount++
@@ -20,6 +21,24 @@ class WebNavigationStateStoreTest {
         override fun remove(key: String) {
             map.remove(key)
         }
+    }
+
+    @Test
+    fun toolbarModeIsIndependentOfPageHistoryAndOtherProfiles() {
+        val storage = FakeStorage()
+        val store = WebNavigationStateStore(storage)
+        assertEquals(WebToolbarMode.AUTO, store.toolbarMode("a"))
+        store.saveToolbarMode("a", WebToolbarMode.FULLSCREEN)
+        store.saveToolbarMode("b", null)
+        store.clearState("a")
+        val reopened = WebNavigationStateStore(storage)
+        assertEquals(WebToolbarMode.FULLSCREEN, reopened.toolbarMode("a"))
+        assertNull(reopened.toolbarMode("b"))
+        reopened.purgeOrphanedStates(setOf("a"))
+        assertEquals(WebToolbarMode.AUTO, reopened.toolbarMode("b"))
+        assertEquals(WebToolbarMode.FULLSCREEN, reopened.toolbarMode("a"))
+        reopened.clearToolbarMode("a")
+        assertEquals(WebToolbarMode.AUTO, reopened.toolbarMode("a"))
     }
 
     @Test

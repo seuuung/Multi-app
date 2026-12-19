@@ -1,10 +1,48 @@
 package com.multiclone.app.engine.web
 
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class WebChromeBarsVisibilityControllerTest {
+
+    @Test
+    fun partialDragSnapsBackAndFullDragCanBeReversed() {
+        val controller = WebChromeBarsVisibilityController(100f, 60f, 20)
+        controller.onTouchDown(0f, 200f)
+        controller.onTouchMove(0f, 150f)
+        assertEquals(0.5f, controller.hideProgress, 0.001f)
+        controller.onTouchUpOrCancel()
+        assertEquals(0f, controller.hideProgress, 0.001f)
+        controller.onTouchDown(0f, 200f)
+        controller.onTouchMove(0f, 90f)
+        controller.onTouchMove(0f, 120f)
+        assertEquals(0.5f, controller.hideProgress, 0.001f)
+        controller.forceShow()
+        assertEquals(0f, controller.hideProgress, 0.001f)
+    }
+
+    @Test
+    fun manualModesKeepNavigationReachable() {
+        fun layout(mode: WebToolbarMode) = mode.layout(false, false, false, false, false)
+        assertEquals(WebToolbarLayout(true, true, false), layout(WebToolbarMode.ALWAYS))
+        assertEquals(WebToolbarLayout(true, false, true), layout(WebToolbarMode.TOP))
+        assertEquals(WebToolbarLayout(false, true, false), layout(WebToolbarMode.BOTTOM))
+        for (mode in listOf(WebToolbarMode.AUTO, WebToolbarMode.HIDDEN, WebToolbarMode.FULLSCREEN)) {
+            assertEquals(WebToolbarLayout(false, false, true), layout(mode))
+            assertEquals(WebToolbarLayout(true, true, false), mode.layout(false, true, false, false, false))
+            assertEquals(WebToolbarLayout(true, false, true), mode.layout(false, false, false, false, true))
+        }
+    }
+
+    @Test
+    fun textInputSuppressesBottomToolbarAndHandleInEveryMode() {
+        for (mode in WebToolbarMode.entries) {
+            assertEquals(WebToolbarLayout(true, false, false), mode.layout(true, true, true, false, false))
+            assertEquals(WebToolbarLayout(true, false, false), mode.layout(true, false, false, true, true))
+        }
+    }
 
     @Test
     fun hidesOnDownwardScrollAndShowsOnUpwardScrollPastThresholds() {
