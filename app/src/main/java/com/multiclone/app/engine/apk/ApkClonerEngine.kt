@@ -1,22 +1,19 @@
 package com.multiclone.app.engine.apk
 
 import android.content.Context
-import android.content.pm.PackageManager
-import android.os.Build
 import com.multiclone.app.domain.model.CloneConfig
 import com.multiclone.app.domain.model.CloneProgress
 import com.multiclone.app.domain.model.CloneStage
 import com.multiclone.app.domain.model.InstalledAppInfo
-import com.multiclone.app.domain.model.VirtualSpace
 import com.multiclone.app.engine.axml.ManifestPatchRequest
-import com.multiclone.app.engine.axml.SpaceSource
+import com.multiclone.app.engine.axml.ManifestPatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOn
 import java.io.File
-import java.security.MessageDigest
 import java.util.UUID
+import java.util.zip.ZipFile
 
 /**
  * APK 추출 -> Binary Manifest 패치 -> 정렬 재패키징 -> v2/v3 서명 -> 시스템 설치 요청까지
@@ -25,7 +22,8 @@ import java.util.UUID
 class ApkClonerEngine(
     private val context: Context,
     private val extractor: ApkExtractor = ApkExtractor(),
-    private val repackager: ApkRepackager = ApkRepackager(),
+    private val manifestPatcher: ManifestPatcher = ManifestPatcher(),
+    private val repackager: ApkRepackager = ApkRepackager(manifestPatcher),
     private val signerManager: ApkSignerManager = ApkSignerManager(context),
     private val installer: SplitApkInstaller = SplitApkInstaller(context)
 ) {
@@ -61,34 +59,30 @@ class ApkClonerEngine(
 
         val workDir = File(context.cacheDir, "clone_work/${UUID.randomUUID()}").apply { mkdirs() }
         try {
-            emit(CloneProgress(CloneStage.EXTRACTING, 0.12f,
-                if (config.virtual) "가상 공간 실행 패키지 준비 중..." else "원본 APK 파일 추출 중..."))
-            val source = if (config.virtual) resolveSpaceSource(app, config.targetPackageName) else null
-            val bundle = if (config.virtual) {
-                val template = File(workDir, "base.apk")
-                context.assets.open("space.bin").use { input ->
-                    template.outputStream().use { input.copyTo(it) }
-                }
-                ExtractedApkBundle(workDir, template, emptyList())
-            } else extractor.extract(app, workDir)
+            emit(CloneProgress(CloneStage.EXTRACTING, 0.12f, "원본 APK 파일 추출 중..."))
+            val bundle = extractor.extract(app, workDir)
 
             val allExtracted = listOf(bundle.baseApk) + bundle.splitApks
             val cloneSuffix = deriveSuffix(config.sourcePackageName, config.targetPackageName, config.cloneIndex)
             // 사용자가 원본 앱 이름을 그대로 유지한 경우 null을 넘겨 원본 다국어 리소스 라벨을 보존합니다.
             val customLabel = config.targetAppName.trim().takeIf { it != app.appName.trim() }
 
+            // Base APK에 선언된 커스텀 권한을 미리 추출해 Split APK 패치와 권한 명칭을 일관되게 동기화
+            val baseDeclaredPermissions = extractBaseDeclaredPermissions(bundle.baseApk)
+
             val basePatchRequest = ManifestPatchRequest(
-                sourcePackageName = if (config.virtual) VirtualSpace.TEMPLATE else config.sourcePackageName,
+                sourcePackageName = config.sourcePackageName,
                 targetPackageName = config.targetPackageName,
                 cloneSuffix = cloneSuffix,
-                customAppLabel = if (config.virtual) config.targetAppName.trim() else customLabel,
-                spaceSource = source
+                customAppLabel = customLabel,
+                sharedDeclaredPermissions = baseDeclaredPermissions
             )
             val splitPatchRequest = ManifestPatchRequest(
                 sourcePackageName = config.sourcePackageName,
                 targetPackageName = config.targetPackageName,
                 cloneSuffix = cloneSuffix,
-                customAppLabel = null
+                customAppLabel = null,
+                sharedDeclaredPermissions = baseDeclaredPermissions
             )
 
             val repackagedDir = File(workDir, "repackaged").apply { mkdirs() }
@@ -157,57 +151,6 @@ class ApkClonerEngine(
             runCatching { workDir.deleteRecursively() }
         }
     }.flowOn(Dispatchers.IO)
-
-    @Suppress("DEPRECATION")
-    private fun resolveSpaceSource(app: InstalledAppInfo, target: String): SpaceSource {
-        require(Build.VERSION.SDK_INT >= 30) { "가상 공간에는 Android 11 이상이 필요합니다." }
-        val pm = context.packageManager
-        val info = pm.getPackageInfo(app.packageName, PackageManager.GET_SIGNING_CERTIFICATES or
-            PackageManager.GET_ACTIVITIES or PackageManager.GET_PERMISSIONS or PackageManager.GET_SERVICES or
-            PackageManager.GET_RECEIVERS or PackageManager.GET_PROVIDERS or PackageManager.GET_META_DATA)
-        require(info.applicationInfo?.sourceDir == app.sourceApkPath && info.longVersionCode == app.versionCode) {
-            "원본 앱이 변경됐어요. 다시 선택해 주세요."
-        }
-        require(pm.getLaunchIntentForPackage(app.packageName) != null) { "시작 화면이 없는 앱입니다." }
-        val signer = requireNotNull(info.signingInfo?.apkContentsSigners?.singleOrNull()) {
-            "단일 서명 인증서를 확인할 수 없는 앱입니다."
-        }
-        val digest = MessageDigest.getInstance("SHA-256").digest(signer.toByteArray())
-        val fingerprint = "sha256:" + digest.joinToString("") { "%02x".format(it) }
-        val installed = try {
-            pm.getApplicationInfo(target, PackageManager.GET_META_DATA)
-        } catch (_: PackageManager.NameNotFoundException) {
-            null
-        }
-        if (installed != null) {
-            require(installed.metaData?.getString("source") == app.packageName &&
-                installed.metaData?.getString("certificate") == fingerprint) {
-                "기존 공간의 원본 앱 또는 서명이 달라 업데이트할 수 없어요."
-            }
-        }
-        fun eligible(component: android.content.pm.ComponentInfo) =
-            component.enabled && !component.exported && component.processName == info.applicationInfo?.processName &&
-                !component.name.startsWith("${VirtualSpace.TEMPLATE}.") && component.metaData == null
-        return SpaceSource(
-            packageName = app.packageName,
-            certificate = fingerprint,
-            usesInternet = info.requestedPermissions.orEmpty().contains(android.Manifest.permission.INTERNET),
-            activities = info.activities.orEmpty()
-                .filter { it.enabled && it.targetActivity == null && it.permission == null }
-                .map { it.name }
-                .filterNot { it.startsWith("${VirtualSpace.TEMPLATE}.") }
-                .distinct(),
-            services = info.services.orEmpty().filter {
-                eligible(it) && it.permission == null && it.flags and android.content.pm.ServiceInfo.FLAG_ISOLATED_PROCESS == 0
-            }.map { it.name },
-            receivers = info.receivers.orEmpty().filter { eligible(it) && it.permission == null }.map { it.name },
-            providers = info.providers.orEmpty().filter {
-                eligible(it) && it.readPermission == null && it.writePermission == null &&
-                    !it.grantUriPermissions && it.pathPermissions.isNullOrEmpty() &&
-                    it.authority?.startsWith("${app.packageName}.") == true && ';' !in it.authority
-            }.associate { it.name to it.authority }
-        )
-    }
 
     /**
      * 이미 복제 설치된 앱의 현재 APK를 추출해 앱 표시 이름(android:label)만 변경한 뒤
@@ -322,8 +265,7 @@ class ApkClonerEngine(
         targetAppName: String,
         cloneIndex: Int
     ): Flow<CloneProgress> {
-        val virtual = VirtualSpace.isInstance(installedCloneApp.packageName)
-        if (!virtual && latestSourceApp.versionCode < installedCloneApp.versionCode) {
+        if (latestSourceApp.versionCode < installedCloneApp.versionCode) {
             return flow {
                 emit(
                     CloneProgress(
@@ -339,8 +281,7 @@ class ApkClonerEngine(
             sourcePackageName = latestSourceApp.packageName,
             targetPackageName = installedCloneApp.packageName,
             targetAppName = targetAppName.ifBlank { latestSourceApp.appName },
-            cloneIndex = cloneIndex,
-            virtual = virtual
+            cloneIndex = cloneIndex
         )
         return cloneAndInstall(latestSourceApp, config)
     }
@@ -351,6 +292,16 @@ class ApkClonerEngine(
         val reclaimed = root.walkTopDown().filter { it.isFile }.sumOf { it.length() }
         root.deleteRecursively()
         return reclaimed
+    }
+
+    private fun extractBaseDeclaredPermissions(baseApk: File): Set<String> {
+        return runCatching {
+            ZipFile(baseApk).use { zip ->
+                val manifestEntry = zip.getEntry("AndroidManifest.xml") ?: return@use emptySet()
+                val rawBytes = zip.getInputStream(manifestEntry).use { it.readBytes() }
+                manifestPatcher.extractDeclaredPermissions(rawBytes)
+            }
+        }.getOrDefault(emptySet())
     }
 
     private fun deriveSuffix(sourcePkg: String, targetPkg: String, cloneIndex: Int): String {

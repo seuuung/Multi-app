@@ -4,18 +4,9 @@ data class CloneConfig(
     val sourcePackageName: String,
     val targetPackageName: String,
     val targetAppName: String,
-    val cloneIndex: Int,
-    val virtual: Boolean = false,
-    val groupId: Long? = null,
-    val pinAfterInstall: Boolean = false
+    val cloneIndex: Int
 ) {
     fun validate(): String? {
-        if (virtual != VirtualSpace.isInstance(targetPackageName)) {
-            return "가상 공간 전용 패키지명을 확인해 주세요."
-        }
-        if (virtual && VirtualSpace.isInstance(sourcePackageName)) {
-            return "가상 공간 대신 원본 앱을 선택해 주세요."
-        }
         if (targetPackageName.isBlank()) {
             return "복제 패키지명을 입력해 주세요."
         }

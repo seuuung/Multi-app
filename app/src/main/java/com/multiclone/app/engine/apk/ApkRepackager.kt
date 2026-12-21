@@ -13,8 +13,8 @@ import java.util.zip.ZipFile
 import java.util.zip.ZipOutputStream
 
 /**
- * APK 내부의 기존 서명을 제거하고 AndroidManifest.xml을 패치한 뒤,
- * Android 14/15(16KB 페이지 포함) 요건에 맞게 ZIP 정렬하여 재패키징합니다.
+ * APK 내부의 기존 서명 및 서명 스탬프를 제거하고 AndroidManifest.xml을 패치한 뒤,
+ * Android 14/15(16KB 페이지 포함) 요건에 맞게 2-Pass 스트리밍 ZIP 정렬하여 재패키징합니다.
  */
 class ApkRepackager(
     private val manifestPatcher: ManifestPatcher = ManifestPatcher()
@@ -24,6 +24,7 @@ class ApkRepackager(
         private const val ALIGN_DEFAULT_STORED = 4
         private const val ALIGN_SHARED_OBJECT = 16384 // Android 15 16KB page size 대응
         private const val LOCAL_FILE_HEADER_FIXED_SIZE = 30
+        private const val STREAM_BUFFER_BYTES = 64 * 1024
     }
 
     fun repackage(
@@ -60,10 +61,11 @@ class ApkRepackager(
         manifestTransform: (ByteArray) -> ByteArray
     ) {
         outputApk.parentFile?.mkdirs()
+        val sharedBuffer = ByteArray(STREAM_BUFFER_BYTES)
 
         ZipFile(inputApk).use { zipFile ->
             FileOutputStream(outputApk).use { fos ->
-                val buffered = BufferedOutputStream(fos, 64 * 1024)
+                val buffered = BufferedOutputStream(fos, STREAM_BUFFER_BYTES)
                 val countingOut = CountingOutputStream(buffered)
                 ZipOutputStream(countingOut).use { zos ->
                     val entries = zipFile.entries()
@@ -91,6 +93,7 @@ class ApkRepackager(
                             }
                             zos.putNextEntry(dirEntry)
                             zos.closeEntry()
+                            zos.flush()
                             continue
                         }
 
@@ -101,17 +104,29 @@ class ApkRepackager(
                             } else {
                                 ALIGN_DEFAULT_STORED
                             }
-                            val data = zipFile.getInputStream(origEntry).use { it.readBytes() }
-                            writeAlignedStoredEntry(zos, countingOut, name, data, alignment)
+                            writeAlignedStoredEntryStreaming(
+                                zipFile = zipFile,
+                                origEntry = origEntry,
+                                zos = zos,
+                                countingOut = countingOut,
+                                name = name,
+                                alignment = alignment,
+                                buffer = sharedBuffer
+                            )
                         } else {
                             val newEntry = ZipEntry(name).apply {
                                 method = ZipEntry.DEFLATED
                             }
                             zos.putNextEntry(newEntry)
                             zipFile.getInputStream(origEntry).use { input ->
-                                input.copyTo(zos, bufferSize = 32 * 1024)
+                                while (true) {
+                                    val read = input.read(sharedBuffer)
+                                    if (read <= 0) break
+                                    zos.write(sharedBuffer, 0, read)
+                                }
                             }
                             zos.closeEntry()
+                            zos.flush()
                         }
                     }
                 }
@@ -126,32 +141,59 @@ class ApkRepackager(
         zos.putNextEntry(entry)
         zos.write(data)
         zos.closeEntry()
+        zos.flush()
     }
 
-    private fun writeAlignedStoredEntry(
+    /**
+     * 대용량 .so / resources.arsc / 무압축 에셋에서 OOM을 방지하기 위해
+     * 1패스에서 CRC32·크기만 계산하고 2패스에서 정밀 정렬 패딩 후 64KB 청크로 스트리밍 복사합니다.
+     */
+    private fun writeAlignedStoredEntryStreaming(
+        zipFile: ZipFile,
+        origEntry: ZipEntry,
         zos: ZipOutputStream,
         countingOut: CountingOutputStream,
         name: String,
-        data: ByteArray,
-        alignment: Int
+        alignment: Int,
+        buffer: ByteArray
     ) {
-        val crc32 = CRC32().apply { update(data) }
+        // 직전 엔트리의 ZipOutputStream 내부 버퍼 잔여 바이트를 모두 비워 정확한 오프셋 확보
+        zos.flush()
+
+        val crc32 = CRC32()
+        var totalSize = 0L
+        zipFile.getInputStream(origEntry).use { input ->
+            while (true) {
+                val read = input.read(buffer)
+                if (read <= 0) break
+                crc32.update(buffer, 0, read)
+                totalSize += read
+            }
+        }
+
         val nameBytesLen = name.toByteArray(Charsets.UTF_8).size
         val baseDataOffset = countingOut.bytesWritten + LOCAL_FILE_HEADER_FIXED_SIZE + nameBytesLen
         val padding = ((alignment - (baseDataOffset % alignment)) % alignment).toInt()
 
         val entry = ZipEntry(name).apply {
             method = ZipEntry.STORED
-            size = data.size.toLong()
-            compressedSize = data.size.toLong()
+            size = totalSize
+            compressedSize = totalSize
             crc = crc32.value
             if (padding > 0) {
                 extra = ByteArray(padding)
             }
         }
         zos.putNextEntry(entry)
-        zos.write(data)
+        zipFile.getInputStream(origEntry).use { input ->
+            while (true) {
+                val read = input.read(buffer)
+                if (read <= 0) break
+                zos.write(buffer, 0, read)
+            }
+        }
         zos.closeEntry()
+        zos.flush()
     }
 
     private fun shouldKeepUncompressedAligned(entry: ZipEntry): Boolean {
@@ -162,11 +204,13 @@ class ApkRepackager(
     }
 
     private fun isSignatureMetadata(entryName: String): Boolean {
+        if (entryName.equals("stamp-cert-sha256", ignoreCase = true)) return true
         if (!entryName.startsWith("META-INF/")) return false
         val fileName = entryName.removePrefix("META-INF/")
         if (fileName.contains("/")) return false
         val upper = fileName.uppercase()
         return upper == "MANIFEST.MF" ||
+            upper == "STAMP-CERT-SHA256" ||
             upper.endsWith(".SF") ||
             upper.endsWith(".RSA") ||
             upper.endsWith(".DSA") ||

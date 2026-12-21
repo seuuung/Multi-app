@@ -21,9 +21,19 @@ object AxmlConstants {
     // Android framework attr resource IDs
     const val ATTR_ID_LABEL = 0x01010001
     const val ATTR_ID_NAME = 0x01010003
+    const val ATTR_ID_MANAGE_SPACE_ACTIVITY = 0x01010004
     const val ATTR_ID_PERMISSION = 0x01010006
+    const val ATTR_ID_READ_PERMISSION = 0x01010007
+    const val ATTR_ID_WRITE_PERMISSION = 0x01010008
+    const val ATTR_ID_PERMISSION_GROUP = 0x0101000a
+    const val ATTR_ID_SHARED_USER_ID = 0x0101000b
+    const val ATTR_ID_PROCESS = 0x01010011
+    const val ATTR_ID_TASK_AFFINITY = 0x01010012
     const val ATTR_ID_AUTHORITIES = 0x01010018
+    const val ATTR_ID_SHARED_USER_LABEL = 0x01010261
+    const val ATTR_ID_BACKUP_AGENT = 0x0101027f
     const val ATTR_ID_TARGET_ACTIVITY = 0x01010402
+    const val ATTR_ID_APP_COMPONENT_FACTORY = 0x0101057a
 }
 
 sealed interface AxmlChunk {

@@ -9,17 +9,10 @@ data class ManifestPatchRequest(
      * 원본 앱 이름을 그대로 유지하려면 null을 전달합니다.
      */
     val customAppLabel: String? = null,
-    val spaceSource: SpaceSource? = null
-)
-
-data class SpaceSource(
-    val packageName: String,
-    val certificate: String,
-    val usesInternet: Boolean,
-    val activities: List<String>,
-    val services: List<String> = emptyList(),
-    val receivers: List<String> = emptyList(),
-    val providers: Map<String, String> = emptyMap()
+    /**
+     * Split APK 패치 시 Base APK에 선언된 커스텀 권한 집합을 공유해 권한 이름 재작성을 일치시킵니다.
+     */
+    val sharedDeclaredPermissions: Set<String> = emptySet()
 )
 
 data class ManifestPatchSummary(
@@ -27,7 +20,10 @@ data class ManifestPatchSummary(
     val normalizedClassCount: Int,
     val patchedAuthorityCount: Int,
     val patchedPermissionCount: Int,
-    val patchedAppLabel: Boolean
+    val patchedAppLabel: Boolean,
+    val removedSharedUserId: Boolean = false,
+    val patchedTaskAffinityCount: Int = 0,
+    val patchedProcessCount: Int = 0
 )
 
 data class ManifestPatchResult(
@@ -35,8 +31,22 @@ data class ManifestPatchResult(
     val summary: ManifestPatchSummary
 )
 
+data class ManifestInspectionResult(
+    val packageName: String?,
+    val hasSharedUserId: Boolean,
+    val providerCount: Int,
+    val referenceAuthorityProviderCount: Int,
+    val customPermissionCount: Int,
+    val usesGoogleServicesMeta: Boolean,
+    val usesStaticLibraries: List<String>
+)
+
 /**
- * APK 내부의 Binary AndroidManifest.xml을 복제 설치 가능하도록 패치합니다.
+ * APK 내부의 Binary AndroidManifest.xml을 복제 설치·독립 실행 가능하도록 패치합니다.
+ * - 패키지명 치환, sharedUserId 제거, 커스텀 권한·permission-group·read/writePermission 동기화
+ * - ContentProvider authorities(문자열 및 리소스 참조) 충돌 해소
+ * - 컴포넌트·appComponentFactory·backupAgent·manageSpaceActivity 상대 클래스명 정규화
+ * - taskAffinity 및 절대 process 명칭 분리
  */
 class ManifestPatcher {
 
@@ -49,50 +59,107 @@ class ManifestPatcher {
         "provider"
     )
 
-    fun patch(manifestBytes: ByteArray, request: ManifestPatchRequest): ManifestPatchResult {
+    private val permissionDeclarationTags = setOf(
+        "permission",
+        "permission-tree",
+        "permission-group"
+    )
+
+    private val permissionUseTags = setOf(
+        "uses-permission",
+        "uses-permission-sdk-23"
+    )
+
+    fun extractDeclaredPermissions(manifestBytes: ByteArray): Set<String> {
+        val doc = BinaryXmlDocument.parse(manifestBytes)
+        return collectDeclaredPermissions(doc)
+    }
+
+    fun inspectManifest(manifestBytes: ByteArray): ManifestInspectionResult {
         val doc = BinaryXmlDocument.parse(manifestBytes)
         val startElements = doc.chunks.filterIsInstance<StartElementChunk>()
 
-        request.spaceSource?.let { source ->
-            require(source.certificate.matches(Regex("sha256:[0-9a-f]{64}")))
-            var replaced = 0
-            for (element in startElements) {
-                val tag = doc.getString(element.nameIndex)
-                if (tag != "package" && tag != "meta-data") continue
-                for (attr in element.attributes) {
-                    val replacement = when (doc.getStringAttributeValue(attr)) {
-                        "com.multiclone.placeholder" -> source.packageName
-                        "sha256:placeholder" -> source.certificate
-                        else -> continue
+        var packageName: String? = null
+        var hasSharedUserId = false
+        var providerCount = 0
+        var refAuthorityCount = 0
+        var customPermCount = 0
+        var usesGoogleServicesMeta = false
+        val staticLibs = LinkedHashSet<String>()
+
+        for (element in startElements) {
+            when (doc.getString(element.nameIndex)) {
+                "manifest" -> {
+                    val pkgAttr = element.attributes.firstOrNull { attr ->
+                        attr.namespaceIndex == -1 && doc.getString(attr.nameIndex) == "package"
                     }
-                    doc.setStringAttribute(attr, replacement)
-                    replaced++
+                    packageName = pkgAttr?.let { doc.getStringAttributeValue(it) }
+                    if (findAndroidAttribute(doc, element, "sharedUserId", AxmlConstants.ATTR_ID_SHARED_USER_ID) != null) {
+                        hasSharedUserId = true
+                    }
+                }
+
+                "provider" -> {
+                    providerCount++
+                    val authAttr = findAndroidAttribute(doc, element, "authorities", AxmlConstants.ATTR_ID_AUTHORITIES)
+                    if (authAttr != null && authAttr.valueType == AxmlConstants.TYPE_REFERENCE) {
+                        refAuthorityCount++
+                    }
+                }
+
+                "permission", "permission-tree", "permission-group" -> {
+                    customPermCount++
+                }
+
+                "meta-data" -> {
+                    val metaName = findAndroidAttribute(doc, element, "name", AxmlConstants.ATTR_ID_NAME)
+                        ?.let { doc.getStringAttributeValue(it) }
+                        .orEmpty()
+                    if (metaName == "com.google.android.gms.version" ||
+                        metaName.startsWith("com.google.firebase.")
+                    ) {
+                        usesGoogleServicesMeta = true
+                    }
+                }
+
+                "uses-static-library" -> {
+                    findAndroidAttribute(doc, element, "name", AxmlConstants.ATTR_ID_NAME)
+                        ?.let { doc.getStringAttributeValue(it) }
+                        ?.takeIf { it.isNotBlank() }
+                        ?.let { staticLibs.add(it) }
                 }
             }
-            check(replaced == 3) { "실행 패키지에서 원본 앱 연결 정보를 찾지 못했어요." }
-            configureSpaceComponents(doc, source)
         }
 
-        // 1차 스캔: 매니페스트에 선언된 커스텀 <permission> 수집
-        val declaredPermissions = mutableSetOf<String>()
-        for (element in startElements) {
-            val tagName = doc.getString(element.nameIndex) ?: continue
-            if (tagName == "permission") {
-                val nameAttr = findAndroidAttribute(doc, element, "name", AxmlConstants.ATTR_ID_NAME)
-                val permName = nameAttr?.let { doc.getStringAttributeValue(it) }
-                if (!permName.isNullOrBlank()) {
-                    declaredPermissions.add(permName)
-                }
-            }
-        }
+        return ManifestInspectionResult(
+            packageName = packageName,
+            hasSharedUserId = hasSharedUserId,
+            providerCount = providerCount,
+            referenceAuthorityProviderCount = refAuthorityCount,
+            customPermissionCount = customPermCount,
+            usesGoogleServicesMeta = usesGoogleServicesMeta,
+            usesStaticLibraries = staticLibs.toList()
+        )
+    }
+
+    fun patch(manifestBytes: ByteArray, request: ManifestPatchRequest): ManifestPatchResult {
+        val doc = BinaryXmlDocument.parse(manifestBytes)
+
+        // 1차 스캔: 매니페스트에 선언된 커스텀 권한 + Base APK 공유 권한 수집
+        val declaredPermissions = LinkedHashSet<String>(request.sharedDeclaredPermissions)
+        declaredPermissions.addAll(collectDeclaredPermissions(doc))
 
         val launcherComponentIndices = findLauncherComponentChunkIndices(doc)
 
         var patchedPackage = false
+        var removedSharedUserId = false
         var normalizedClassCount = 0
         var patchedAuthorityCount = 0
         var patchedPermissionCount = 0
         var patchedAppLabel = false
+        var patchedTaskAffinityCount = 0
+        var patchedProcessCount = 0
+        var refProviderCounter = 0
 
         // 2차 스캔: 실제 속성 패치
         doc.chunks.forEachIndexed { chunkIndex, chunk ->
@@ -108,21 +175,29 @@ class ManifestPatcher {
                         doc.setStringAttribute(pkgAttr, request.targetPackageName)
                         patchedPackage = true
                     }
+                    // 재서명 복제 시 INSTALL_FAILED_SHARED_USER_INCOMPATIBLE 방지를 위해 sharedUserId 제거
+                    val removed = element.attributes.removeAll { attr ->
+                        isAndroidAttribute(doc, attr, "sharedUserId", AxmlConstants.ATTR_ID_SHARED_USER_ID) ||
+                            isAndroidAttribute(doc, attr, "sharedUserLabel", AxmlConstants.ATTR_ID_SHARED_USER_LABEL)
+                    }
+                    if (removed) {
+                        removedSharedUserId = true
+                    }
                 }
 
-                "permission", "uses-permission" -> {
+                in permissionDeclarationTags, in permissionUseTags -> {
                     val nameAttr = findAndroidAttribute(doc, element, "name", AxmlConstants.ATTR_ID_NAME)
-                    val permValue = nameAttr?.let { doc.getStringAttributeValue(it) }
-                    if (nameAttr != null && !permValue.isNullOrBlank()) {
-                        val rewritten = rewritePermissionIfNeeded(
-                            permName = permValue,
-                            declaredPermissions = declaredPermissions,
-                            sourcePackage = request.sourcePackageName,
-                            targetPackage = request.targetPackageName,
-                            cloneSuffix = request.cloneSuffix
+                    if (rewritePermissionAttr(doc, nameAttr, declaredPermissions, request)) {
+                        patchedPermissionCount++
+                    }
+                    if (tagName == "permission") {
+                        val groupAttr = findAndroidAttribute(
+                            doc,
+                            element,
+                            "permissionGroup",
+                            AxmlConstants.ATTR_ID_PERMISSION_GROUP
                         )
-                        if (rewritten != null && rewritten != permValue) {
-                            doc.setStringAttribute(nameAttr, rewritten)
+                        if (rewritePermissionAttr(doc, groupAttr, declaredPermissions, request)) {
                             patchedPermissionCount++
                         }
                     }
@@ -131,72 +206,143 @@ class ManifestPatcher {
 
             if (tagName in componentTags) {
                 // 상대 클래스명 -> 원본 패키지명 기준 절대 경로로 정규화
-                val nameAttr = findAndroidAttribute(doc, element, "name", AxmlConstants.ATTR_ID_NAME)
-                if (nameAttr != null) {
-                    val rawClassName = doc.getStringAttributeValue(nameAttr)
-                    if (!rawClassName.isNullOrBlank()) {
-                        val normalized = normalizeClassName(rawClassName, request.sourcePackageName)
-                        if (normalized != rawClassName) {
-                            doc.setStringAttribute(nameAttr, normalized)
-                            normalizedClassCount++
-                        }
+                if (normalizeClassAttr(doc, element, "name", AxmlConstants.ATTR_ID_NAME, request.sourcePackageName)) {
+                    normalizedClassCount++
+                }
+
+                // <application> 보조 클래스 속성 정규화
+                if (tagName == "application") {
+                    if (normalizeClassAttr(
+                            doc,
+                            element,
+                            "appComponentFactory",
+                            AxmlConstants.ATTR_ID_APP_COMPONENT_FACTORY,
+                            request.sourcePackageName
+                        )
+                    ) {
+                        normalizedClassCount++
+                    }
+                    if (normalizeClassAttr(
+                            doc,
+                            element,
+                            "backupAgent",
+                            AxmlConstants.ATTR_ID_BACKUP_AGENT,
+                            request.sourcePackageName
+                        )
+                    ) {
+                        normalizedClassCount++
+                    }
+                    if (normalizeClassAttr(
+                            doc,
+                            element,
+                            "manageSpaceActivity",
+                            AxmlConstants.ATTR_ID_MANAGE_SPACE_ACTIVITY,
+                            request.sourcePackageName
+                        )
+                    ) {
+                        normalizedClassCount++
                     }
                 }
 
                 // activity-alias의 android:targetActivity 정규화
                 if (tagName == "activity-alias") {
-                    val targetAttr = findAndroidAttribute(
+                    if (normalizeClassAttr(
+                            doc,
+                            element,
+                            "targetActivity",
+                            AxmlConstants.ATTR_ID_TARGET_ACTIVITY,
+                            request.sourcePackageName
+                        )
+                    ) {
+                        normalizedClassCount++
+                    }
+                }
+
+                // 컴포넌트에 부착된 커스텀 android:permission / readPermission / writePermission 동기화
+                val permAttr = findAndroidAttribute(doc, element, "permission", AxmlConstants.ATTR_ID_PERMISSION)
+                if (rewritePermissionAttr(doc, permAttr, declaredPermissions, request)) {
+                    patchedPermissionCount++
+                }
+                if (tagName == "provider") {
+                    val readPermAttr = findAndroidAttribute(
                         doc,
                         element,
-                        "targetActivity",
-                        AxmlConstants.ATTR_ID_TARGET_ACTIVITY
+                        "readPermission",
+                        AxmlConstants.ATTR_ID_READ_PERMISSION
                     )
-                    if (targetAttr != null) {
-                        val rawTarget = doc.getStringAttributeValue(targetAttr)
-                        if (!rawTarget.isNullOrBlank()) {
-                            val normalized = normalizeClassName(rawTarget, request.sourcePackageName)
-                            if (normalized != rawTarget) {
-                                doc.setStringAttribute(targetAttr, normalized)
-                                normalizedClassCount++
-                            }
-                        }
+                    if (rewritePermissionAttr(doc, readPermAttr, declaredPermissions, request)) {
+                        patchedPermissionCount++
+                    }
+                    val writePermAttr = findAndroidAttribute(
+                        doc,
+                        element,
+                        "writePermission",
+                        AxmlConstants.ATTR_ID_WRITE_PERMISSION
+                    )
+                    if (rewritePermissionAttr(doc, writePermAttr, declaredPermissions, request)) {
+                        patchedPermissionCount++
                     }
                 }
 
-                // 컴포넌트에 부착된 커스텀 android:permission 동기화
-                val permAttr = findAndroidAttribute(doc, element, "permission", AxmlConstants.ATTR_ID_PERMISSION)
-                if (permAttr != null) {
-                    val permValue = doc.getStringAttributeValue(permAttr)
-                    if (!permValue.isNullOrBlank()) {
-                        val rewritten = rewritePermissionIfNeeded(
-                            permName = permValue,
-                            declaredPermissions = declaredPermissions,
+                // 원본 앱과 최근 앱 태스크가 합쳐지지 않도록 명시된 taskAffinity 분리
+                if (tagName == "application" || tagName == "activity" || tagName == "activity-alias") {
+                    val affinityAttr = findAndroidAttribute(
+                        doc,
+                        element,
+                        "taskAffinity",
+                        AxmlConstants.ATTR_ID_TASK_AFFINITY
+                    )
+                    val rawAffinity = affinityAttr?.let { doc.getStringAttributeValue(it) }
+                    if (affinityAttr != null && !rawAffinity.isNullOrBlank()) {
+                        val rewritten = rewritePackagePrefixedName(
+                            rawValue = rawAffinity,
                             sourcePackage = request.sourcePackageName,
-                            targetPackage = request.targetPackageName,
-                            cloneSuffix = request.cloneSuffix
+                            targetPackage = request.targetPackageName
                         )
-                        if (rewritten != null && rewritten != permValue) {
-                            doc.setStringAttribute(permAttr, rewritten)
-                            patchedPermissionCount++
+                        if (rewritten != null && rewritten != rawAffinity) {
+                            doc.setStringAttribute(affinityAttr, rewritten)
+                            patchedTaskAffinityCount++
                         }
                     }
                 }
 
-                // ContentProvider authorities 충돌 방지
+                // 절대 패키지명으로 지정된 android:process 분리 (':remote' 상대 프로세스명은 자동 분리되므로 유지)
+                val processAttr = findAndroidAttribute(doc, element, "process", AxmlConstants.ATTR_ID_PROCESS)
+                val rawProcess = processAttr?.let { doc.getStringAttributeValue(it) }
+                if (processAttr != null && !rawProcess.isNullOrBlank() && !rawProcess.startsWith(":")) {
+                    val rewritten = rewriteProcessName(
+                        rawProcess = rawProcess,
+                        sourcePackage = request.sourcePackageName,
+                        targetPackage = request.targetPackageName
+                    )
+                    if (rewritten != null && rewritten != rawProcess) {
+                        doc.setStringAttribute(processAttr, rewritten)
+                        patchedProcessCount++
+                    }
+                }
+
+                // ContentProvider authorities 충돌 방지 (문자열 및 @string 리소스 참조 모두 대응)
                 if (tagName == "provider") {
                     val authAttr = findAndroidAttribute(doc, element, "authorities", AxmlConstants.ATTR_ID_AUTHORITIES)
                     if (authAttr != null) {
-                        val rawAuthorities = doc.getStringAttributeValue(authAttr)
-                        if (!rawAuthorities.isNullOrBlank()) {
-                            val rewritten = rewriteAuthorities(
-                                rawAuthorities = rawAuthorities,
-                                sourcePackage = request.sourcePackageName,
-                                targetPackage = request.targetPackageName,
-                                cloneSuffix = request.cloneSuffix
-                            )
-                            if (rewritten != rawAuthorities) {
-                                doc.setStringAttribute(authAttr, rewritten)
-                                patchedAuthorityCount++
+                        if (authAttr.valueType == AxmlConstants.TYPE_REFERENCE) {
+                            refProviderCounter++
+                            val uniqueAuthority = "${request.targetPackageName}.mcprovider.$refProviderCounter"
+                            doc.setStringAttribute(authAttr, uniqueAuthority)
+                            patchedAuthorityCount++
+                        } else {
+                            val rawAuthorities = doc.getStringAttributeValue(authAttr)
+                            if (!rawAuthorities.isNullOrBlank()) {
+                                val rewritten = rewriteAuthorities(
+                                    rawAuthorities = rawAuthorities,
+                                    sourcePackage = request.sourcePackageName,
+                                    targetPackage = request.targetPackageName,
+                                    cloneSuffix = request.cloneSuffix
+                                )
+                                if (rewritten != rawAuthorities) {
+                                    doc.setStringAttribute(authAttr, rewritten)
+                                    patchedAuthorityCount++
+                                }
                             }
                         }
                     }
@@ -222,7 +368,10 @@ class ManifestPatcher {
                 normalizedClassCount = normalizedClassCount,
                 patchedAuthorityCount = patchedAuthorityCount,
                 patchedPermissionCount = patchedPermissionCount,
-                patchedAppLabel = patchedAppLabel
+                patchedAppLabel = patchedAppLabel,
+                removedSharedUserId = removedSharedUserId,
+                patchedTaskAffinityCount = patchedTaskAffinityCount,
+                patchedProcessCount = patchedProcessCount
             )
         )
     }
@@ -259,6 +408,59 @@ class ManifestPatcher {
                 patchedAppLabel = patchedAppLabel
             )
         )
+    }
+
+    private fun collectDeclaredPermissions(doc: BinaryXmlDocument): Set<String> {
+        val result = LinkedHashSet<String>()
+        for (chunk in doc.chunks) {
+            val element = chunk as? StartElementChunk ?: continue
+            val tagName = doc.getString(element.nameIndex) ?: continue
+            if (tagName in permissionDeclarationTags) {
+                val nameAttr = findAndroidAttribute(doc, element, "name", AxmlConstants.ATTR_ID_NAME)
+                val permName = nameAttr?.let { doc.getStringAttributeValue(it) }
+                if (!permName.isNullOrBlank()) {
+                    result.add(permName)
+                }
+            }
+        }
+        return result
+    }
+
+    private fun normalizeClassAttr(
+        doc: BinaryXmlDocument,
+        element: StartElementChunk,
+        attrName: String,
+        resourceId: Int,
+        sourcePackage: String
+    ): Boolean {
+        val attr = findAndroidAttribute(doc, element, attrName, resourceId) ?: return false
+        val rawClassName = doc.getStringAttributeValue(attr)
+        if (rawClassName.isNullOrBlank()) return false
+        val normalized = normalizeClassName(rawClassName, sourcePackage)
+        if (normalized == rawClassName) return false
+        doc.setStringAttribute(attr, normalized)
+        return true
+    }
+
+    private fun rewritePermissionAttr(
+        doc: BinaryXmlDocument,
+        attr: AxmlAttribute?,
+        declaredPermissions: Set<String>,
+        request: ManifestPatchRequest
+    ): Boolean {
+        if (attr == null) return false
+        val permValue = doc.getStringAttributeValue(attr)
+        if (permValue.isNullOrBlank()) return false
+        val rewritten = rewritePermissionIfNeeded(
+            permName = permValue,
+            declaredPermissions = declaredPermissions,
+            sourcePackage = request.sourcePackageName,
+            targetPackage = request.targetPackageName,
+            cloneSuffix = request.cloneSuffix
+        )
+        if (rewritten == null || rewritten == permValue) return false
+        doc.setStringAttribute(attr, rewritten)
+        return true
     }
 
     /**
@@ -313,70 +515,16 @@ class ManifestPatcher {
         return result
     }
 
-    private fun configureSpaceComponents(doc: BinaryXmlDocument, source: SpaceSource) {
-        fun indexOf(tag: String, name: String) = doc.chunks.indexOfFirst {
-            it is StartElementChunk && doc.getString(it.nameIndex) == tag &&
-                findAndroidAttribute(doc, it, "name", AxmlConstants.ATTR_ID_NAME)
-                    ?.let(doc::getStringAttributeValue) == name
-        }.also { index ->
-            check(index >= 0 && doc.chunks.getOrNull(index + 1)?.type == AxmlConstants.RES_XML_END_ELEMENT_TYPE)
-        }
-
-        if (!source.usesInternet) {
-            val i = indexOf("uses-permission", "android.permission.INTERNET")
-            doc.chunks.subList(i, i + 2).clear()
-        }
-
-        // 앱 내부의 명시적 화면 이동만 지원한다. 원본의 외부 인텐트 필터는 복사하지 않는다.
-        val index = indexOf("activity", "com.multiclone.space.GuestActivity")
-        val template = doc.chunks[index] as StartElementChunk
-        check(template.attributes.any { doc.getString(it.nameIndex) == "exported" && it.valueData == 0 })
-        val end = doc.chunks[index + 1]
-        val screens = source.activities.flatMap { className ->
-            val screen = template.copy(attributes = template.attributes.map { it.copy() }.toMutableList())
-            val name = checkNotNull(findAndroidAttribute(doc, screen, "name", AxmlConstants.ATTR_ID_NAME))
-            doc.setStringAttribute(name, className)
-            listOf(screen, end)
-        }
-        doc.chunks.addAll(index + 2, screens)
-        val closing = end as RawChunk
-        val extra = mutableListOf<AxmlChunk>()
-        val authorityIndex by lazy {
-            val attr = doc.stringPool.appendString("authorities")
-            val map = checkNotNull(doc.resourceMap)
-            val ids = map.resourceIds.copyOf(attr + 1)
-            ids[attr] = AxmlConstants.ATTR_ID_AUTHORITIES
-            doc.chunks[doc.chunks.indexOf(map)] = ResourceMapChunk(ids)
-            attr
-        }
-
-        // 기존 비공개 화면의 name/exported를 재사용하고 시작·종료 태그에 같은 문자열 인덱스를 쓴다.
-        fun appendInternal(tag: String, classes: List<String>) {
-            if (classes.isEmpty()) return
-            val tagIndex = doc.stringPool.appendString(tag)
-            val bytes = closing.fullBytes.copyOf()
-            java.nio.ByteBuffer.wrap(bytes).order(java.nio.ByteOrder.LITTLE_ENDIAN)
-                .putInt(closing.headerSize.toInt() + 4, tagIndex)
-            val close = closing.copy(fullBytes = bytes)
-            for (className in classes) {
-                val node = template.copy(nameIndex = tagIndex, attributes = template.attributes.map { it.copy() }.toMutableList())
-                val name = checkNotNull(findAndroidAttribute(doc, node, "name", AxmlConstants.ATTR_ID_NAME))
-                doc.setStringAttribute(name, className)
-                if (tag == "provider") {
-                    val authority = source.providers.getValue(className)
-                    require(authority.startsWith(source.packageName + ".") && ';' !in authority)
-                    val attr = name.copy(nameIndex = authorityIndex)
-                    doc.setStringAttribute(attr, "com.multiclone.space" + authority.removePrefix(source.packageName))
-                    node.attributes.add(attr)
-                }
-                extra.add(node)
-                extra.add(close)
-            }
-        }
-        appendInternal("service", source.services)
-        appendInternal("receiver", source.receivers)
-        appendInternal("provider", source.providers.keys.toList())
-        doc.chunks.addAll(index + 2, extra)
+    private fun isAndroidAttribute(
+        doc: BinaryXmlDocument,
+        attr: AxmlAttribute,
+        attrName: String,
+        resourceId: Int
+    ): Boolean {
+        val matchesResId = doc.getResourceIdForStringIndex(attr.nameIndex) == resourceId
+        val matchesName = doc.getString(attr.nameIndex) == attrName &&
+            (attr.namespaceIndex == -1 || doc.getString(attr.namespaceIndex) == AxmlConstants.ANDROID_NS_URI)
+        return matchesResId || matchesName
     }
 
     private fun findAndroidAttribute(
@@ -386,10 +534,7 @@ class ManifestPatcher {
         resourceId: Int
     ): AxmlAttribute? {
         return element.attributes.firstOrNull { attr ->
-            val matchesResId = doc.getResourceIdForStringIndex(attr.nameIndex) == resourceId
-            val matchesName = doc.getString(attr.nameIndex) == attrName &&
-                (attr.namespaceIndex == -1 || doc.getString(attr.namespaceIndex) == AxmlConstants.ANDROID_NS_URI)
-            matchesResId || matchesName
+            isAndroidAttribute(doc, attr, attrName, resourceId)
         }
     }
 
@@ -398,6 +543,31 @@ class ManifestPatcher {
             rawName.startsWith(".") -> "$sourcePackage$rawName"
             !rawName.contains(".") -> "$sourcePackage.$rawName"
             else -> rawName
+        }
+    }
+
+    internal fun rewritePackagePrefixedName(
+        rawValue: String,
+        sourcePackage: String,
+        targetPackage: String
+    ): String? {
+        return when {
+            rawValue == sourcePackage -> targetPackage
+            rawValue.startsWith("$sourcePackage.") -> targetPackage + rawValue.removePrefix(sourcePackage)
+            else -> null
+        }
+    }
+
+    internal fun rewriteProcessName(
+        rawProcess: String,
+        sourcePackage: String,
+        targetPackage: String
+    ): String? {
+        return when {
+            rawProcess == sourcePackage -> targetPackage
+            rawProcess.startsWith("$sourcePackage:") -> targetPackage + rawProcess.removePrefix(sourcePackage)
+            rawProcess.startsWith("$sourcePackage.") -> targetPackage + rawProcess.removePrefix(sourcePackage)
+            else -> null
         }
     }
 

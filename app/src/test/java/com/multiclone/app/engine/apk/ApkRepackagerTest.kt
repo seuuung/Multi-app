@@ -51,11 +51,12 @@ class ApkRepackagerTest {
             )
         )
 
-        // 기존 서명 파일 제거 및 패치된 매니페스트 검증
+        // 기존 서명 파일 및 Play 서명 스탬프 제거 및 패치된 매니페스트 검증
         ZipFile(repackagedApk).use { zip ->
             assertNull(zip.getEntry("META-INF/CERT.RSA"))
             assertNull(zip.getEntry("META-INF/CERT.SF"))
             assertNull(zip.getEntry("META-INF/MANIFEST.MF"))
+            assertNull(zip.getEntry("stamp-cert-sha256"))
             val manifestEntry = zip.getEntry("AndroidManifest.xml")
             assertNotNull(manifestEntry)
             val parsed = BinaryXmlDocument.parse(zip.getInputStream(manifestEntry).readBytes())
@@ -63,6 +64,10 @@ class ApkRepackagerTest {
                 .first { parsed.getString(it.nameIndex) == "manifest" }
             val pkgAttr = manifestEl.attributes.first { parsed.getString(it.nameIndex) == "package" }
             assertEquals("com.demo.app.mc1", parsed.getStringAttributeValue(pkgAttr))
+            val soBytes = zip.getInputStream(zip.getEntry("lib/arm64-v8a/libdemo.so")).readBytes()
+            assertEquals(180 * 1024, soBytes.size)
+            assertEquals(0x7F.toByte(), soBytes[0])
+            assertEquals(0x7F.toByte(), soBytes.last())
         }
 
         // ZIP 정렬 검증: resources.arsc(4B), lib/arm64-v8a/libdemo.so(16384B)
@@ -138,7 +143,11 @@ class ApkRepackagerTest {
             zos.closeEntry()
 
             zos.putNextEntry(ZipEntry("lib/arm64-v8a/libdemo.so"))
-            zos.write(ByteArray(256) { 0x7F })
+            zos.write(ByteArray(180 * 1024) { 0x7F })
+            zos.closeEntry()
+
+            zos.putNextEntry(ZipEntry("stamp-cert-sha256"))
+            zos.write("play-stamp".toByteArray())
             zos.closeEntry()
 
             zos.putNextEntry(ZipEntry("META-INF/MANIFEST.MF"))
