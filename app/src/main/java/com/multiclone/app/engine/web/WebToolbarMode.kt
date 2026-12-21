@@ -26,3 +26,21 @@ enum class WebToolbarMode(val label: String) {
 }
 
 data class WebToolbarLayout(val top: Boolean, val bottom: Boolean, val handle: Boolean)
+
+data class WebViewportPadding(val topPx: Float, val bottomPx: Float)
+
+/**
+ * 도구 바가 표시될 때만 시스템 바 + 도구 바 높이만큼 웹 본문 여백을 확보하고,
+ * 도구 바가 숨겨지면 상·하단 시스템 바 뒤까지 웹 본문을 끝까지 확장합니다.
+ */
+fun resolveWebViewportPadding(
+    reserveTop: Boolean,
+    reserveBottom: Boolean,
+    statusBarTopPx: Float,
+    navBarBottomPx: Float,
+    topBarHeightPx: Float,
+    bottomBarHeightPx: Float
+): WebViewportPadding = WebViewportPadding(
+    topPx = if (reserveTop) (statusBarTopPx + topBarHeightPx).coerceAtLeast(0f) else 0f,
+    bottomPx = if (reserveBottom) (navBarBottomPx + bottomBarHeightPx).coerceAtLeast(0f) else 0f
+)

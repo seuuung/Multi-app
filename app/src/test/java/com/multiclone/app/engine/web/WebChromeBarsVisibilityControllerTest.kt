@@ -112,4 +112,51 @@ class WebChromeBarsVisibilityControllerTest {
         assertTrue(controller.onTouchMove(200f, 200f, forceVisible = true))
         assertTrue(controller.areBarsVisible)
     }
+
+    @Test
+    fun viewportPaddingExpandsToZeroWhenToolbarsAreHidden() {
+        val visible = resolveWebViewportPadding(
+            reserveTop = true,
+            reserveBottom = true,
+            statusBarTopPx = 80f,
+            navBarBottomPx = 48f,
+            topBarHeightPx = 120f,
+            bottomBarHeightPx = 132f
+        )
+        assertEquals(200f, visible.topPx, 0.001f)
+        assertEquals(180f, visible.bottomPx, 0.001f)
+
+        val hidden = resolveWebViewportPadding(
+            reserveTop = false,
+            reserveBottom = false,
+            statusBarTopPx = 80f,
+            navBarBottomPx = 48f,
+            topBarHeightPx = 120f,
+            bottomBarHeightPx = 132f
+        )
+        assertEquals(0f, hidden.topPx, 0.001f)
+        assertEquals(0f, hidden.bottomPx, 0.001f)
+
+        val topOnly = resolveWebViewportPadding(
+            reserveTop = true,
+            reserveBottom = false,
+            statusBarTopPx = 80f,
+            navBarBottomPx = 48f,
+            topBarHeightPx = 120f,
+            bottomBarHeightPx = 132f
+        )
+        assertEquals(200f, topOnly.topPx, 0.001f)
+        assertEquals(0f, topOnly.bottomPx, 0.001f)
+
+        val bottomOnly = resolveWebViewportPadding(
+            reserveTop = false,
+            reserveBottom = true,
+            statusBarTopPx = 80f,
+            navBarBottomPx = 48f,
+            topBarHeightPx = 120f,
+            bottomBarHeightPx = 132f
+        )
+        assertEquals(0f, bottomOnly.topPx, 0.001f)
+        assertEquals(180f, bottomOnly.bottomPx, 0.001f)
+    }
 }

@@ -15,6 +15,7 @@ import android.os.SystemClock
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
+import android.view.WindowManager
 import android.webkit.GeolocationPermissions
 import android.webkit.JsResult
 import android.webkit.PermissionRequest
@@ -32,6 +33,7 @@ import android.widget.Toast
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
+import androidx.activity.SystemBarStyle
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -44,15 +46,17 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.ime
-import androidx.compose.foundation.layout.displayCutoutPadding
-import androidx.compose.foundation.layout.systemGestures
 import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.runtime.saveable.rememberSaveable
 import com.multiclone.app.engine.web.WebToolbarMode
+import com.multiclone.app.engine.web.resolveWebViewportPadding
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -226,7 +230,27 @@ class WebProfileActivity : FragmentActivity(), PurgeableWebWindow {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        enableEdgeToEdge()
+        enableEdgeToEdge(
+            statusBarStyle = SystemBarStyle.auto(
+                android.graphics.Color.TRANSPARENT,
+                android.graphics.Color.TRANSPARENT
+            ),
+            navigationBarStyle = SystemBarStyle.auto(
+                android.graphics.Color.TRANSPARENT,
+                android.graphics.Color.TRANSPARENT
+            )
+        )
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            window.isStatusBarContrastEnforced = false
+            window.isNavigationBarContrastEnforced = false
+        }
+        window.attributes = window.attributes.apply {
+            layoutInDisplayCutoutMode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
+            } else {
+                WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+            }
+        }
         shortcutManager = WebShortcutManager(this)
         val appContainer = (application as MultiCloneApplication).container
         navigationStateStore = appContainer.webNavigationStateStore
@@ -689,6 +713,10 @@ class WebProfileActivity : FragmentActivity(), PurgeableWebWindow {
             !showMoreToolsSheet && !showAdBlockSheet && !keyboardVisible
         val topBarHeightPx = with(density) { AddressBarHeight.toPx() }
         val bottomBarHeightPx = with(density) { NavigationBarHeight.toPx() }
+        val statusBarTopPx = WindowInsets.statusBars.getTop(density).toFloat()
+        val navBarBottomPx = WindowInsets.navigationBars.getBottom(density).toFloat()
+        val totalTopChromePx = statusBarTopPx + topBarHeightPx
+        val totalBottomChromePx = navBarBottomPx + bottomBarHeightPx
         val topHideProgressState = animateFloatAsState(
             targetValue = if (followDrag && !showOrigin) autoProgress.floatValue else if (layout.top) 0f else 1f,
             animationSpec = spring(dampingRatio = 1f, stiffness = 460f),
@@ -704,6 +732,16 @@ class WebProfileActivity : FragmentActivity(), PurgeableWebWindow {
 
         val reserveTop by remember { derivedStateOf { topHideProgressState.value <= 0.01f } }
         val reserveBottom by remember { derivedStateOf { bottomHideProgressState.value <= 0.01f } }
+        val viewportPadding = resolveWebViewportPadding(
+            reserveTop = reserveTop,
+            reserveBottom = reserveBottom,
+            statusBarTopPx = statusBarTopPx,
+            navBarBottomPx = navBarBottomPx,
+            topBarHeightPx = topBarHeightPx,
+            bottomBarHeightPx = bottomBarHeightPx
+        )
+        val viewportTopDp = with(density) { viewportPadding.topPx.toDp() }
+        val viewportBottomDp = with(density) { viewportPadding.bottomPx.toDp() }
 
         val submitAddress: () -> Unit = {
             val resolved = WebUrlResolver.resolveInput(addressField.text)
@@ -802,54 +840,23 @@ class WebProfileActivity : FragmentActivity(), PurgeableWebWindow {
         }
 
         FrostedGlassCanvas(modifier = Modifier.fillMaxSize()) {
-        Column(
+        // 도구 바 숨김 시 상·하단 시스템 바와 펀치홀 영역까지 웹 본문을 최대 확장하는 Edge-to-Edge 루트
+        Box(
             modifier = Modifier
                 .fillMaxSize()
-                .displayCutoutPadding()
-                .windowInsetsPadding(WindowInsets.navigationBars.only(WindowInsetsSides.Horizontal))
                 .imePadding()
+                .clipToBounds()
         ) {
-            // 상태바 안전 영역 (상단 바가 숨겨져도 상태바 아이콘과 웹페이지 경계를 깔끔하게 유지)
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .background(AppTheme.colors.edgeFadeColor.copy(alpha = 0.94f))
-                    .statusBarsPadding()
-            )
-
-            if (!isMultiProfileSupported) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .background(AppTheme.colors.dangerTint)
-                        .padding(horizontal = 14.dp, vertical = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        text = "WebView가 MULTI_PROFILE을 지원하지 않아 세션이 공유될 수 있어요.",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = AppTheme.colors.danger
-                    )
-                }
-            }
-
-            // 표시 상태 전환 시에만 본문 높이를 바꿔 웹의 고정 하단 컨트롤을 가리지 않는다.
-            Box(
-                modifier = Modifier
-                    .weight(1f)
-                    .fillMaxWidth()
-                    .clipToBounds()
-            ) {
             androidx.compose.runtime.key(webViewRecreationKey) {
             AndroidView(
                 modifier = Modifier
                     .fillMaxSize()
                     .padding(
-                        top = if (reserveTop) AddressBarHeight else 0.dp,
-                        bottom = if (reserveBottom) NavigationBarHeight else 0.dp
+                        top = viewportTopDp,
+                        bottom = viewportBottomDp
                     )
                     .graphicsLayer {
-                        translationY = if (reserveTop) 0f else (1f - topHideProgressState.value) * topBarHeightPx
+                        translationY = if (reserveTop) 0f else (1f - topHideProgressState.value) * totalTopChromePx
                     },
                 factory = { ctx ->
                     val usePreloaded = !consumedPreloadedSnapshot && webViewRecreationKey == 0
@@ -1732,48 +1739,56 @@ class WebProfileActivity : FragmentActivity(), PurgeableWebWindow {
             )
             }
 
-            // 분리된 슬림 프로스트 상단 바 (GPU translationY/alpha 전환 · 숨김 완료 시 터치 미점유)
+            // 상단 바 오버레이 (상태바 배경 포함 · 숨김 시 함께 슬라이드·페이드 아웃해 투명 상태바 뒤까지 개방)
             if (isTopBarMounted || isEditingAddress) {
-                WebChromeTopBar(
+                Box(
                     modifier = Modifier
                         .align(Alignment.TopCenter)
+                        .fillMaxWidth()
                         .graphicsLayer {
                             val p = topHideProgressState.value
-                            translationY = -p * topBarHeightPx
+                            translationY = -p * totalTopChromePx
                             alpha = (1f - p * 1.15f).coerceIn(0f, 1f)
+                        }
+                        .background(AppTheme.colors.edgeFadeColor.copy(alpha = 0.94f))
+                        .statusBarsPadding()
+                        .windowInsetsPadding(WindowInsets.displayCutout.only(WindowInsetsSides.Horizontal))
+                        .windowInsetsPadding(WindowInsets.navigationBars.only(WindowInsetsSides.Horizontal))
+                ) {
+                    WebChromeTopBar(
+                        isEditingAddress = isEditingAddress,
+                        addressField = addressField,
+                        onAddressFieldChange = { addressField = it },
+                        addressFocusRequester = addressFocusRequester,
+                        onSubmitAddress = submitAddress,
+                        onCancelAddressEdit = {
+                            isEditingAddress = false
+                            keyboardController?.hide()
                         },
-                    isEditingAddress = isEditingAddress,
-                    addressField = addressField,
-                    onAddressFieldChange = { addressField = it },
-                    addressFocusRequester = addressFocusRequester,
-                    onSubmitAddress = submitAddress,
-                    onCancelAddressEdit = {
-                        isEditingAddress = false
-                        keyboardController?.hide()
-                    },
-                    onStartAddressEdit = { isEditingAddress = true },
-                    accentColorHex = profile.accentColorHex,
-                    displayHost = displayHost,
-                    isAdBlockActiveOnSite = isAdBlockActiveOnSite,
-                    onOpenAdBlockSheet = { showAdBlockSheet = true },
-                    loading = isLoadingState.value,
-                    onReload = {
-                        if (isLoadingState.value) {
-                            webViewRef?.stopLoading()
-                            isLoadingState.value = false
-                        } else webViewRef?.reload()
-                    }
-                )
+                        onStartAddressEdit = { isEditingAddress = true },
+                        accentColorHex = profile.accentColorHex,
+                        displayHost = displayHost,
+                        isAdBlockActiveOnSite = isAdBlockActiveOnSite,
+                        onOpenAdBlockSheet = { showAdBlockSheet = true },
+                        loading = isLoadingState.value,
+                        onReload = {
+                            if (isLoadingState.value) {
+                                webViewRef?.stopLoading()
+                                isLoadingState.value = false
+                            } else webViewRef?.reload()
+                        }
+                    )
+                }
             }
 
-            // 진행 표시줄도 상단 바 안쪽에 두어 웹페이지 시작 부분을 가리지 않는다.
+            // 진행 표시줄도 상단 바 안쪽 하단에 맞춰 웹페이지 시작 부분을 가리지 않는다.
             Box(
                 modifier = Modifier
                     .align(Alignment.TopCenter)
                     .fillMaxWidth()
                     .graphicsLayer {
                         alpha = 1f - topHideProgressState.value
-                        translationY = (1f - topHideProgressState.value) * topBarHeightPx - size.height
+                        translationY = (1f - topHideProgressState.value) * totalTopChromePx - size.height
                     }
             ) {
                 WebLoadingProgressBar(
@@ -1783,59 +1798,57 @@ class WebProfileActivity : FragmentActivity(), PurgeableWebWindow {
                 )
             }
 
+            // 하단 바 오버레이 (시스템 내비게이션 바 배경 포함 · 숨김 시 함께 슬라이드·페이드 아웃해 하단 끝까지 개방)
             if (isBottomBarMounted) {
-                WebChromeBottomBar(
+                Box(
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
+                        .fillMaxWidth()
                         .graphicsLayer {
                             val p = bottomHideProgressState.value
-                            translationY = p * bottomBarHeightPx
+                            translationY = p * totalBottomChromePx
                             alpha = (1f - p * 1.15f).coerceIn(0f, 1f)
+                        }
+                        .background(AppTheme.colors.edgeFadeColor.copy(alpha = 0.94f))
+                        .windowInsetsPadding(WindowInsets.displayCutout.only(WindowInsetsSides.Horizontal))
+                        .windowInsetsPadding(WindowInsets.navigationBars.only(WindowInsetsSides.Horizontal))
+                        .navigationBarsPadding()
+                ) {
+                    WebChromeBottomBar(
+                        canGoBack = canGoBack,
+                        canGoForward = canGoForward,
+                        onHome = navigateToProfileHome,
+                        onSearch = { isEditingAddress = true },
+                        onOpenMore = {
+                            choosingMode = false
+                            showMoreToolsSheet = true
                         },
-                    canGoBack = canGoBack,
-                    canGoForward = canGoForward,
-                    onHome = navigateToProfileHome,
-                    onSearch = { isEditingAddress = true },
-                    onOpenMore = {
-                        choosingMode = false
-                        showMoreToolsSheet = true
-                    },
-                    onBack = {
-                        forceShowBars()
-                        navigateBackSkippingInterstitial(webViewRef)
-                    },
-                    onForward = {
-                        forceShowBars()
-                        navigateForward(webViewRef)
-                    }
-                )
-            }
+                        onBack = {
+                            forceShowBars()
+                            navigateBackSkippingInterstitial(webViewRef)
+                        },
+                        onForward = {
+                            forceShowBars()
+                            navigateForward(webViewRef)
+                        }
+                    )
+                }
             }
 
+            // 우측 가장자리 초슬림 반투명 세로 복원 손잡이 (위·아래 본문 0dp 점유 · 하단 웹 컨트롤 비간섭)
             if (layout.handle && !isBottomBarMounted && popupOverlayWebView == null && fullscreenCustomView == null) {
-                val extraGestureInset = with(density) {
-                    (WindowInsets.systemGestures.getBottom(this) - WindowInsets.navigationBars.getBottom(this))
-                        .coerceAtLeast(0).toDp()
-                }
-                // 손잡이의 확장 터치 영역이 웹페이지 하단 입력을 가로채지 않도록 분리한다.
-                Box(
-                    Modifier.fillMaxWidth().padding(bottom = extraGestureInset).clipToBounds(),
-                    contentAlignment = Alignment.Center
-                ) {
-                    ToolbarHandle {
+                ToolbarHandle(
+                    modifier = Modifier
+                        .align(Alignment.CenterEnd)
+                        .windowInsetsPadding(WindowInsets.displayCutout.only(WindowInsetsSides.End))
+                        .windowInsetsPadding(WindowInsets.navigationBars.only(WindowInsetsSides.End))
+                        .offset(y = 56.dp),
+                    reveal = {
                         revealed = true
                         forceShowBars()
                     }
-                }
+                )
             }
-
-            // 하단 시스템 네비게이션 바 안전 영역 (상단 상태바 안전 영역과 대칭)
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .background(AppTheme.colors.edgeFadeColor.copy(alpha = 0.94f))
-                    .navigationBarsPadding()
-            )
         }
 
         // 정상 window.open() 자식 팝업 오버레이 (OAuth 로그인 등 window.opener 유지)
@@ -2349,7 +2362,6 @@ class WebProfileActivity : FragmentActivity(), PurgeableWebWindow {
                 .fillMaxWidth()
                 .height(AddressBarHeight)
                 .clipToBounds()
-                .background(AppTheme.colors.edgeFadeColor.copy(alpha = 0.94f))
                 .padding(horizontal = 12.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
@@ -2488,7 +2500,6 @@ class WebProfileActivity : FragmentActivity(), PurgeableWebWindow {
                 .fillMaxWidth()
                 .height(NavigationBarHeight)
                 .clipToBounds()
-                .background(AppTheme.colors.edgeFadeColor.copy(alpha = 0.94f))
         ) {
             TossHairlineDivider()
             Row(
