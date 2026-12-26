@@ -33,7 +33,6 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Surface
@@ -48,7 +47,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -59,6 +57,7 @@ import com.multiclone.app.domain.model.CompatibilityReport
 import com.multiclone.app.domain.model.InstalledAppInfo
 import com.multiclone.app.domain.model.WorkProfileAppInfo
 import com.multiclone.app.domain.model.WorkProfileUiState
+import com.multiclone.app.ui.components.CloneProgressIndicator
 import com.multiclone.app.ui.components.AppleChevron
 import com.multiclone.app.ui.components.AppleLargeHeader
 import com.multiclone.app.ui.components.AppleSearchBar
@@ -352,13 +351,7 @@ private fun CloneConfigBottomSheet(
     onDismiss: () -> Unit,
     onOpenInstallPermissionSettings: () -> Unit
 ) {
-    val isRunning = progress.stage in setOf(
-        CloneStage.EXTRACTING,
-        CloneStage.PATCHING_MANIFEST,
-        CloneStage.REPACKAGING,
-        CloneStage.SIGNING,
-        CloneStage.INSTALLING
-    )
+    val isRunning = progress.stage.isRunning
 
     ModalBottomSheet(
         onDismissRequest = { if (!isRunning) onDismiss() },
@@ -443,13 +436,13 @@ private fun CloneConfigBottomSheet(
                 value = draft.targetPackageName,
                 onValueChange = onUpdateTargetPackage,
                 enabled = !isRunning,
-                helperText = "원본과 충돌하지 않도록 고유한 패키지명으로 설치돼요."
+                helperText = "별도 패키지로 설치돼요. Android에서 유해 앱 검사를 요청할 수 있어요."
             )
 
             // 진행률 표시
             if (progress.stage != CloneStage.IDLE) {
                 val (bg, titleColor) = when (progress.stage) {
-                    CloneStage.FAILED -> AppTheme.colors.dangerTint to AppTheme.colors.danger
+                    CloneStage.FAILED, CloneStage.BLOCKED -> AppTheme.colors.dangerTint to AppTheme.colors.danger
                     CloneStage.COMPLETED -> AppTheme.colors.successTint to AppTheme.colors.success
                     else -> AppTheme.colors.accentTint to AppTheme.colors.accent
                 }
@@ -476,16 +469,7 @@ private fun CloneConfigBottomSheet(
                     }
                     if (isRunning) {
                         Spacer(modifier = Modifier.height(2.dp))
-                        LinearProgressIndicator(
-                            progress = { progress.progressFraction },
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(6.dp)
-                                .clip(RoundedCornerShape(3.dp)),
-                            color = AppTheme.colors.accent,
-                            trackColor = AppTheme.colors.surface.copy(alpha = 0.6f),
-                            strokeCap = StrokeCap.Round
-                        )
+                        CloneProgressIndicator(progress)
                     }
                     if (!progress.errorDetail.isNullOrBlank()) {
                         Text(
@@ -511,7 +495,7 @@ private fun CloneConfigBottomSheet(
                     )
                 } else {
                     TossPrimaryButton(
-                        text = if (isRunning) "설치 준비 중..." else "복제하고 설치하기",
+                        text = if (isRunning) progress.stage.label else "복제하고 설치하기",
                         enabled = !isRunning && !draft.isAnalyzing,
                         onClick = onStartClone
                     )

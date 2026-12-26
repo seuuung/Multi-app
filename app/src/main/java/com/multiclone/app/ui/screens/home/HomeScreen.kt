@@ -37,7 +37,6 @@ import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Switch
@@ -53,7 +52,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -64,6 +62,7 @@ import com.multiclone.app.domain.model.CloneProgress
 import com.multiclone.app.domain.model.CloneStage
 import com.multiclone.app.domain.model.ClonedAppRuntimeStatus
 import com.multiclone.app.domain.model.WebProfile
+import com.multiclone.app.ui.components.CloneProgressIndicator
 import com.multiclone.app.ui.components.AppleChevron
 import com.multiclone.app.ui.components.AppleGroupedSurface
 import com.multiclone.app.ui.components.AppleLargeHeader
@@ -425,8 +424,10 @@ fun HomeScreen(
                     if (status?.isSourceInstalled != false) {
                         val updateLabel = if (status?.hasSourceUpdate == true && !status.sourceVersionName.isNullOrBlank()) {
                             "원본 최신 버전으로 업데이트 (v${status.sourceVersionName})"
+                        } else if (status?.isSameVersion == true) {
+                            "원본과 같은 버전 · 다시 설치"
                         } else {
-                            "원본 최신 버전으로 업데이트"
+                            "원본 버전 확인"
                         }
                         SheetActionItem(
                             icon = Icons.Rounded.SystemUpdateAlt,
@@ -552,13 +553,7 @@ fun HomeScreen(
 
     // 복제된 앱 이름 변경 바텀시트 (동일 서명 키 덮어쓰기 업데이트)
     if (renameDraft != null) {
-        val isRunning = renameProgress.stage in setOf(
-            CloneStage.EXTRACTING,
-            CloneStage.PATCHING_MANIFEST,
-            CloneStage.REPACKAGING,
-            CloneStage.SIGNING,
-            CloneStage.INSTALLING
-        )
+        val isRunning = renameProgress.stage.isRunning
 
         ModalBottomSheet(
             onDismissRequest = { if (!isRunning) onDismissRenameDraft() },
@@ -570,6 +565,7 @@ fun HomeScreen(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
                     .navigationBarsPadding()
                     .padding(horizontal = 22.dp, vertical = 8.dp),
                 verticalArrangement = Arrangement.spacedBy(16.dp)
@@ -602,12 +598,12 @@ fun HomeScreen(
                     value = renameDraft.newAppName,
                     onValueChange = onUpdateRenameName,
                     enabled = !isRunning,
-                    helperText = "같은 패키지명과 서명 키로 덮어쓰기 업데이트되어 기존 앱 데이터가 유지돼요."
+                    helperText = "이름을 바꾸면 앱을 다시 설치해요. Android에서 유해 앱 검사를 요청할 수 있어요."
                 )
 
                 if (renameProgress.stage != CloneStage.IDLE) {
                     val (bg, titleColor) = when (renameProgress.stage) {
-                        CloneStage.FAILED -> AppTheme.colors.dangerTint to AppTheme.colors.danger
+                        CloneStage.FAILED, CloneStage.BLOCKED -> AppTheme.colors.dangerTint to AppTheme.colors.danger
                         CloneStage.COMPLETED -> AppTheme.colors.successTint to AppTheme.colors.success
                         else -> AppTheme.colors.accentTint to AppTheme.colors.accent
                     }
@@ -632,16 +628,7 @@ fun HomeScreen(
                             )
                         }
                         if (isRunning) {
-                            LinearProgressIndicator(
-                                progress = { renameProgress.progressFraction },
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .height(6.dp)
-                                    .clip(RoundedCornerShape(3.dp)),
-                                color = AppTheme.colors.accent,
-                                trackColor = AppTheme.colors.surface.copy(alpha = 0.6f),
-                                strokeCap = StrokeCap.Round
-                            )
+                            CloneProgressIndicator(renameProgress)
                         }
                         if (!renameProgress.errorDetail.isNullOrBlank()) {
                             Text(
@@ -665,8 +652,9 @@ fun HomeScreen(
                     )
                 } else {
                     TossPrimaryButton(
-                        text = if (isRunning) "이름 변경 적용 중..." else "이름 변경하고 업데이트",
-                        enabled = !isRunning && renameDraft.newAppName.isNotBlank(),
+                        text = if (isRunning) renameProgress.stage.label else "이름 변경하고 업데이트",
+                        enabled = !isRunning && renameDraft.newAppName.isNotBlank() &&
+                            renameDraft.newAppName.trim() != renameDraft.clonedApp.targetAppName.trim(),
                         onClick = onConfirmRenameClonedApp
                     )
                 }
@@ -685,13 +673,7 @@ fun HomeScreen(
 
     // 원본 앱 최신 버전으로 복제 앱 덮어쓰기 업데이트 바텀시트
     if (syncDraft != null) {
-        val isRunning = syncProgress.stage in setOf(
-            CloneStage.EXTRACTING,
-            CloneStage.PATCHING_MANIFEST,
-            CloneStage.REPACKAGING,
-            CloneStage.SIGNING,
-            CloneStage.INSTALLING
-        )
+        val isRunning = syncProgress.stage.isRunning
         val currentVer = syncDraft.status.installedCloneVersionName ?: syncDraft.clonedApp.versionName
         val sourceVer = syncDraft.status.sourceVersionName
 
@@ -705,6 +687,7 @@ fun HomeScreen(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
                     .navigationBarsPadding()
                     .padding(horizontal = 22.dp, vertical = 8.dp),
                 verticalArrangement = Arrangement.spacedBy(16.dp)
@@ -718,7 +701,7 @@ fun HomeScreen(
                     Spacer(modifier = Modifier.width(12.dp))
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = "원본 최신 버전으로 업데이트",
+                            text = if (syncDraft.status.hasSourceUpdate) "원본 최신 버전으로 업데이트" else "원본 버전 확인",
                             style = MaterialTheme.typography.titleLarge,
                             color = AppTheme.colors.textPrimary
                         )
@@ -750,10 +733,13 @@ fun HomeScreen(
                         color = if (syncDraft.status.hasSourceUpdate) AppTheme.colors.accent else AppTheme.colors.textPrimary
                     )
                     Text(
-                        text = if (syncDraft.status.hasSourceUpdate) {
-                            "Play Store 등에서 업데이트된 원본 앱의 최신 APK를 같은 복제 패키지명과 서명 키로 덮어쓰기해요. 기존 앱 데이터와 지정한 앱 이름은 그대로 유지돼요."
-                        } else {
-                            "현재 원본 앱과 같은 버전이에요. 필요하면 원본 APK 기준으로 다시 동기화할 수 있어요."
+                        text = when {
+                            syncDraft.status.isSameVersion ->
+                                "이미 같은 버전이에요. 다시 설치하면 Android에서 유해 앱 검사를 요청할 수 있어요."
+                            syncDraft.status.isDowngrade ->
+                                "복제 앱이 더 최신이에요. 원본 앱을 먼저 업데이트해 주세요."
+                            else ->
+                                "기존 데이터와 이름을 유지하며 원본 앱 버전으로 업데이트해요. Android에서 유해 앱 검사를 요청할 수 있어요."
                         },
                         style = MaterialTheme.typography.bodyMedium,
                         color = AppTheme.colors.textSecondary
@@ -762,7 +748,7 @@ fun HomeScreen(
 
                 if (syncProgress.stage != CloneStage.IDLE) {
                     val (bg, titleColor) = when (syncProgress.stage) {
-                        CloneStage.FAILED -> AppTheme.colors.dangerTint to AppTheme.colors.danger
+                        CloneStage.FAILED, CloneStage.BLOCKED -> AppTheme.colors.dangerTint to AppTheme.colors.danger
                         CloneStage.COMPLETED -> AppTheme.colors.successTint to AppTheme.colors.success
                         else -> AppTheme.colors.accentTint to AppTheme.colors.accent
                     }
@@ -787,16 +773,7 @@ fun HomeScreen(
                             )
                         }
                         if (isRunning) {
-                            LinearProgressIndicator(
-                                progress = { syncProgress.progressFraction },
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .height(6.dp)
-                                    .clip(RoundedCornerShape(3.dp)),
-                                color = AppTheme.colors.accent,
-                                trackColor = AppTheme.colors.surface.copy(alpha = 0.6f),
-                                strokeCap = StrokeCap.Round
-                            )
+                            CloneProgressIndicator(syncProgress)
                         }
                         if (!syncProgress.errorDetail.isNullOrBlank()) {
                             Text(
@@ -808,30 +785,33 @@ fun HomeScreen(
                     }
                 }
 
-                if (!canInstallPackages) {
-                    TossPrimaryButton(
-                        text = "앱 설치 권한 허용하러 가기",
-                        onClick = onOpenInstallPermissionSettings
-                    )
-                } else if (syncProgress.stage == CloneStage.COMPLETED) {
-                    TossPrimaryButton(
-                        text = "완료",
-                        onClick = onDismissSyncDraft
-                    )
-                } else {
-                    TossPrimaryButton(
-                        text = if (isRunning) "업데이트 적용 중..." else "최신 버전으로 업데이트",
-                        enabled = !isRunning,
+                when {
+                    isRunning -> TossPrimaryButton(
+                        text = syncProgress.stage.label,
+                        enabled = false,
                         onClick = onConfirmSyncClonedApp
                     )
-                }
-
-                if (!isRunning && syncProgress.stage != CloneStage.COMPLETED) {
-                    TossSecondaryButton(
-                        text = "닫기",
-                        onClick = onDismissSyncDraft,
-                        modifier = Modifier.fillMaxWidth()
-                    )
+                    syncProgress.stage == CloneStage.COMPLETED || syncDraft.status.isDowngrade ->
+                        TossPrimaryButton(text = "완료", onClick = onDismissSyncDraft)
+                    syncDraft.status.isSameVersion -> {
+                        TossPrimaryButton(text = "닫기", onClick = onDismissSyncDraft)
+                        TossSecondaryButton(
+                            text = if (canInstallPackages) "같은 버전 다시 설치" else "다시 설치하려면 설치 권한 허용",
+                            onClick = if (canInstallPackages) onConfirmSyncClonedApp else onOpenInstallPermissionSettings,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
+                    else -> {
+                        TossPrimaryButton(
+                            text = if (canInstallPackages) "최신 버전으로 업데이트" else "앱 설치 권한 허용하러 가기",
+                            onClick = if (canInstallPackages) onConfirmSyncClonedApp else onOpenInstallPermissionSettings
+                        )
+                        TossSecondaryButton(
+                            text = "닫기",
+                            onClick = onDismissSyncDraft,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
                 }
                 Spacer(modifier = Modifier.height(6.dp))
             }

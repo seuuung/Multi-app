@@ -29,6 +29,8 @@ import com.multiclone.app.engine.update.UpdateCheckResult
 import com.multiclone.app.engine.web.ActiveWebProfileWindowRegistry
 import com.multiclone.app.engine.web.adblock.AdBlockUiState
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -130,8 +132,9 @@ class MultiCloneViewModel(
     private val _toastMessages = MutableSharedFlow<String>(extraBufferCapacity = 8)
     val toastMessages: SharedFlow<String> = _toastMessages.asSharedFlow()
 
-    private val _installConfirmIntents = MutableSharedFlow<Intent>(extraBufferCapacity = 4)
-    val installConfirmIntents: SharedFlow<Intent> = _installConfirmIntents.asSharedFlow()
+    // 회전이나 잠금으로 화면 수집기가 잠시 사라져도 확인 요청을 한 번만 전달한다.
+    private val confirmations = Channel<InstallEvent.ConfirmationRequired>(Channel.BUFFERED)
+    val installConfirmations = confirmations.receiveAsFlow()
 
     private var pendingCloneMetadata: Pair<InstalledAppInfo, CloneConfig>? = null
     private var pendingRenameMetadata: Pair<ClonedAppEntity, String>? = null
@@ -186,7 +189,7 @@ class MultiCloneViewModel(
             InstallEventBus.events.collect { event ->
                 when (event) {
                     is InstallEvent.ConfirmationRequired -> {
-                        _installConfirmIntents.tryEmit(event.confirmIntent)
+                        confirmations.send(event)
                     }
 
                     is InstallEvent.Succeeded -> {
@@ -233,21 +236,20 @@ class MultiCloneViewModel(
                             return@collect
                         }
 
-                        val pending = pendingCloneMetadata
-                        if (pending != null && pending.second.targetPackageName == event.targetPackageName) {
-                            val (sourceApp, config) = pending
-                            val record = ClonedAppEntity(
-                                sourcePackageName = sourceApp.packageName,
-                                sourceAppName = sourceApp.appName,
-                                targetPackageName = config.targetPackageName,
-                                targetAppName = config.targetAppName,
-                                cloneIndex = config.cloneIndex,
-                                versionName = sourceApp.versionName,
-                                isSplitApk = sourceApp.isSplitApk
-                            )
-                            clones.saveClonedApp(record)
-                            pendingCloneMetadata = null
-                        }
+                        val pending = pendingCloneMetadata ?: return@collect
+                        if (pending.second.targetPackageName != event.targetPackageName) return@collect
+                        val (sourceApp, config) = pending
+                        val record = ClonedAppEntity(
+                            sourcePackageName = sourceApp.packageName,
+                            sourceAppName = sourceApp.appName,
+                            targetPackageName = config.targetPackageName,
+                            targetAppName = config.targetAppName,
+                            cloneIndex = config.cloneIndex,
+                            versionName = sourceApp.versionName,
+                            isSplitApk = sourceApp.isSplitApk
+                        )
+                        clones.saveClonedApp(record)
+                        pendingCloneMetadata = null
                         _cloneProgress.value = CloneProgress(
                             stage = CloneStage.COMPLETED,
                             progressFraction = 1f,
@@ -271,34 +273,20 @@ class MultiCloneViewModel(
                         val pendingSync = pendingSyncMetadata
                         if (pendingSync != null && pendingSync.first.targetPackageName == event.targetPackageName) {
                             pendingSyncMetadata = null
-                            _syncProgress.value = CloneProgress(
-                                stage = CloneStage.FAILED,
-                                progressFraction = 0f,
-                                message = "복제 앱 업데이트 설치 실패",
-                                errorDetail = event.message
-                            )
+                            _syncProgress.value = event.toCloneProgress("복제 앱 업데이트 설치 실패")
                             return@collect
                         }
 
                         val pendingRename = pendingRenameMetadata
                         if (pendingRename != null && pendingRename.first.targetPackageName == event.targetPackageName) {
                             pendingRenameMetadata = null
-                            _renameProgress.value = CloneProgress(
-                                stage = CloneStage.FAILED,
-                                progressFraction = 0f,
-                                message = "앱 이름 변경 설치 실패",
-                                errorDetail = event.message
-                            )
+                            _renameProgress.value = event.toCloneProgress("앱 이름 변경 설치 실패")
                             return@collect
                         }
 
+                        if (pendingCloneMetadata?.second?.targetPackageName != event.targetPackageName) return@collect
                         pendingCloneMetadata = null
-                        _cloneProgress.value = CloneProgress(
-                            stage = CloneStage.FAILED,
-                            progressFraction = 0f,
-                            message = "앱 설치 실패",
-                            errorDetail = event.message
-                        )
+                        _cloneProgress.value = event.toCloneProgress("앱 설치 실패")
                     }
                 }
             }
@@ -560,6 +548,7 @@ class MultiCloneViewModel(
     }
 
     fun startClone() {
+        if (_cloneProgress.value.stage.isRunning) return
         val draft = _selectedDraft.value ?: return
         val config = CloneConfig(
             sourcePackageName = draft.sourceApp.packageName,
@@ -569,10 +558,11 @@ class MultiCloneViewModel(
         )
         pendingCloneMetadata = draft.sourceApp to config
 
+        _cloneProgress.value = CloneProgress(stage = CloneStage.PREPARING)
         viewModelScope.launch {
             container.apkClonerEngine.cloneAndInstall(draft.sourceApp, config)
                 .collect { progress ->
-                    _cloneProgress.value = progress
+                    if (_cloneProgress.value.stage.isRunning) _cloneProgress.value = progress
                     if (progress.stage == CloneStage.FAILED) {
                         pendingCloneMetadata = null
                     }
@@ -603,7 +593,9 @@ class MultiCloneViewModel(
     }
 
     fun startSyncClonedApp() {
+        if (_syncProgress.value.stage.isRunning) return
         val draft = _syncDraft.value ?: return
+        _syncProgress.value = CloneProgress(stage = CloneStage.PREPARING)
         viewModelScope.launch {
             val latestSource = container.installedAppsRepository.getInstalledApp(draft.clonedApp.sourcePackageName)
             val installedClone = container.installedAppsRepository.getInstalledApp(draft.clonedApp.targetPackageName)
@@ -627,6 +619,12 @@ class MultiCloneViewModel(
                 return@launch
             }
 
+            val current = ClonedAppRuntimeStatus.resolve(installedClone, latestSource)
+            if (current.isSameVersion && !draft.status.isSameVersion) {
+                _syncDraft.value = draft.copy(status = current)
+                _syncProgress.value = CloneProgress()
+                return@launch
+            }
             pendingSyncMetadata = draft.clonedApp to latestSource
             container.apkClonerEngine.updateCloneFromLatestSource(
                 latestSourceApp = latestSource,
@@ -634,7 +632,7 @@ class MultiCloneViewModel(
                 targetAppName = draft.clonedApp.targetAppName,
                 cloneIndex = draft.clonedApp.cloneIndex
             ).collect { progress ->
-                _syncProgress.value = progress
+                if (_syncProgress.value.stage.isRunning) _syncProgress.value = progress
                 if (progress.stage == CloneStage.FAILED) {
                     pendingSyncMetadata = null
                 }
@@ -660,13 +658,16 @@ class MultiCloneViewModel(
     }
 
     fun startRenameClonedApp() {
+        if (_renameProgress.value.stage.isRunning) return
         val draft = _renameDraft.value ?: return
         val newName = draft.newAppName.trim()
+        if (newName == draft.clonedApp.targetAppName.trim()) return
         if (newName.isEmpty()) {
             _toastMessages.tryEmit("변경할 앱 이름을 입력해 주세요.")
             return
         }
 
+        _renameProgress.value = CloneProgress(stage = CloneStage.PREPARING)
         viewModelScope.launch {
             val installedClone = container.installedAppsRepository.getInstalledApp(draft.clonedApp.targetPackageName)
             if (installedClone == null) {
@@ -682,7 +683,7 @@ class MultiCloneViewModel(
             pendingRenameMetadata = draft.clonedApp to newName
             container.apkClonerEngine.renameInstalledClone(installedClone, newName)
                 .collect { progress ->
-                    _renameProgress.value = progress
+                    if (_renameProgress.value.stage.isRunning) _renameProgress.value = progress
                     if (progress.stage == CloneStage.FAILED) {
                         pendingRenameMetadata = null
                     }

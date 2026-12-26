@@ -9,6 +9,14 @@ data class ClonedAppRuntimeStatus(
     val sourceVersionCode: Long? = null,
     val hasSourceUpdate: Boolean = false
 ) {
+    val isSameVersion: Boolean
+        get() = isCloneInstalled && isSourceInstalled && sourceVersionCode != null &&
+            sourceVersionCode == installedCloneVersionCode
+
+    val isDowngrade: Boolean
+        get() = sourceVersionCode != null && installedCloneVersionCode != null &&
+            sourceVersionCode < installedCloneVersionCode
+
     companion object {
         fun resolve(
             cloneApp: InstalledAppInfo?,

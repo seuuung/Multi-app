@@ -8,6 +8,8 @@ import android.content.pm.PackageInstaller
 import android.net.Uri
 import android.os.Build
 import android.provider.Settings
+import com.multiclone.app.domain.model.CloneProgress
+import com.multiclone.app.domain.model.CloneStage
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -32,7 +34,15 @@ sealed interface InstallEvent {
         val targetPackageName: String,
         val statusCode: Int,
         val message: String
-    ) : InstallEvent
+    ) : InstallEvent {
+        fun toCloneProgress(failureMessage: String): CloneProgress = when (statusCode) {
+            PackageInstaller.STATUS_FAILURE_ABORTED ->
+                CloneProgress(stage = CloneStage.INTERRUPTED, message = message)
+            PackageInstaller.STATUS_FAILURE_BLOCKED ->
+                CloneProgress(stage = CloneStage.BLOCKED, message = message)
+            else -> CloneProgress(stage = CloneStage.FAILED, message = failureMessage, errorDetail = message)
+        }
+    }
 }
 
 object InstallEventBus {
@@ -104,14 +114,15 @@ class InstallResultReceiver : BroadcastReceiver() {
 
     private fun translateStatusToKorean(status: Int, rawMessage: String): String {
         val base = when (status) {
-            PackageInstaller.STATUS_FAILURE_ABORTED -> "사용자가 설치를 취소했거나 시스템에 의해 중단되었습니다."
-            PackageInstaller.STATUS_FAILURE_BLOCKED -> "보안 정책 또는 기기 설정에 의해 설치가 차단되었습니다."
+            PackageInstaller.STATUS_FAILURE_ABORTED -> "설치가 완료되지 않았어요. 필요하면 다시 시도해 주세요."
+            PackageInstaller.STATUS_FAILURE_BLOCKED -> "Android가 설치를 차단했어요. 시스템 경고에서 차단 사유를 확인한 뒤 원본 앱의 출처와 기기 정책을 확인해 주세요."
             PackageInstaller.STATUS_FAILURE_CONFLICT -> "기존 설치된 앱과 패키지명·Provider 또는 권한 충돌이 발생했습니다."
             PackageInstaller.STATUS_FAILURE_INCOMPATIBLE -> "현재 기기 OS 버전이나 ABI와 호환되지 않는 APK입니다."
             PackageInstaller.STATUS_FAILURE_INVALID -> "APK 서명 또는 매니페스트 형식이 유효하지 않습니다."
             PackageInstaller.STATUS_FAILURE_STORAGE -> "기기 저장 공간이 부족합니다."
             else -> "앱 설치에 실패했습니다. (코드: $status)"
         }
+        if (status == PackageInstaller.STATUS_FAILURE_BLOCKED || status == PackageInstaller.STATUS_FAILURE_ABORTED) return base
         return if (rawMessage.isNotBlank()) "$base\n상세: $rawMessage" else base
     }
 }

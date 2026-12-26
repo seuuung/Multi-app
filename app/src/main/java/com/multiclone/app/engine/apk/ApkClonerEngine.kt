@@ -130,13 +130,7 @@ class ApkClonerEngine(
             )
             installer.installApks(signedApks, config.targetPackageName)
 
-            emit(
-                CloneProgress(
-                    stage = CloneStage.INSTALLING,
-                    progressFraction = 0.95f,
-                    message = "시스템 설치 확인 창에서 설치를 완료해 주세요."
-                )
-            )
+            emit(CloneProgress.waitingForSystem())
         } catch (e: Throwable) {
             emit(
                 CloneProgress(
@@ -234,13 +228,7 @@ class ApkClonerEngine(
             )
             installer.installApks(signedApks, installedCloneApp.packageName)
 
-            emit(
-                CloneProgress(
-                    stage = CloneStage.INSTALLING,
-                    progressFraction = 0.95f,
-                    message = "시스템 업데이트 확인 창에서 설치를 완료해 주세요."
-                )
-            )
+            emit(CloneProgress.waitingForSystem())
         } catch (e: Throwable) {
             emit(
                 CloneProgress(

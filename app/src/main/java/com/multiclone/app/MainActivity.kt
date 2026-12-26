@@ -64,7 +64,12 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.multiclone.app.engine.apk.InstallEvent
+import com.multiclone.app.engine.apk.InstallEventBus
 import com.multiclone.app.domain.model.UpdateStatus
 import com.multiclone.app.domain.model.UpdateUiState
 import com.multiclone.app.domain.model.WebProfile
@@ -203,14 +208,17 @@ class MainActivity : FragmentActivity() {
                                     Toast.makeText(this, "설정 화면을 열 수 없습니다.", Toast.LENGTH_SHORT).show()
                                 }
                         },
-                        onStartConfirmInstall = { confirmIntent ->
-                            runCatching { startActivity(confirmIntent) }
+                        onStartConfirmInstall = { request ->
+                            runCatching { startActivity(request.confirmIntent) }
                                 .onFailure {
-                                    Toast.makeText(
-                                        this,
-                                        "설치 확인 화면 실행 실패: ${it.message}",
-                                        Toast.LENGTH_LONG
-                                    ).show()
+                                    InstallEventBus.emit(
+                                        InstallEvent.Failed(
+                                            sessionId = request.sessionId,
+                                            targetPackageName = request.targetPackageName,
+                                            statusCode = android.content.pm.PackageInstaller.STATUS_FAILURE,
+                                            message = "설치 확인 화면을 열 수 없어요. 기기의 설치 관리자 상태를 확인해 주세요."
+                                        )
+                                    )
                                 }
                         },
                         onShowToast = { msg ->
@@ -359,7 +367,7 @@ private fun MultiCloneRoot(
     onCreateWebProfile: (String, String, String?, Boolean, Long, Boolean) -> Unit,
     onProvisionWorkProfile: () -> Unit,
     onOpenWorkProfileSettings: () -> Unit,
-    onStartConfirmInstall: (Intent) -> Unit,
+    onStartConfirmInstall: (InstallEvent.ConfirmationRequired) -> Unit,
     onShowToast: (String) -> Unit
 ) {
     var selectedTab by rememberSaveable {
@@ -393,8 +401,11 @@ private fun MultiCloneRoot(
         viewModel.toastMessages.collect { onShowToast(it) }
     }
 
-    LaunchedEffect(Unit) {
-        viewModel.installConfirmIntents.collect { onStartConfirmInstall(it) }
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    LaunchedEffect(lifecycle, viewModel) {
+        lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            viewModel.installConfirmations.collect { onStartConfirmInstall(it) }
+        }
     }
 
     FrostedGlassCanvas {
