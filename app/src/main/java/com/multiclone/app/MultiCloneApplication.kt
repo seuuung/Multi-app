@@ -21,7 +21,6 @@ import com.multiclone.app.engine.web.WebNavigationStateStore
 import com.multiclone.app.engine.web.WebProfileManager
 import com.multiclone.app.engine.web.WebShortcutManager
 import com.multiclone.app.engine.web.adblock.AdBlockManager
-import com.multiclone.app.engine.workprofile.WorkProfileManager
 import com.multiclone.app.ui.screens.webcontainer.WebProfileActivity
 
 class AppContainer(val application: Application) {
@@ -51,11 +50,6 @@ class AppContainer(val application: Application) {
         context = application,
         configStore = updateConfigStore,
         installer = splitApkInstaller
-    )
-
-    val workProfileManager = WorkProfileManager(
-        context = application,
-        splitApkInstaller = splitApkInstaller
     )
 
     val privacyConfigStore = PrivacyConfigStore(application)

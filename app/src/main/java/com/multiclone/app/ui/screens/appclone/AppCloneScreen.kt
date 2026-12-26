@@ -55,13 +55,10 @@ import com.multiclone.app.domain.model.CloneStage
 import com.multiclone.app.domain.model.CompatibilityLevel
 import com.multiclone.app.domain.model.CompatibilityReport
 import com.multiclone.app.domain.model.InstalledAppInfo
-import com.multiclone.app.domain.model.WorkProfileAppInfo
-import com.multiclone.app.domain.model.WorkProfileUiState
 import com.multiclone.app.ui.components.CloneProgressIndicator
 import com.multiclone.app.ui.components.AppleChevron
 import com.multiclone.app.ui.components.AppleLargeHeader
 import com.multiclone.app.ui.components.AppleSearchBar
-import com.multiclone.app.ui.components.AppleSegmentedControl
 import com.multiclone.app.ui.components.AppleSheetHandle
 import com.multiclone.app.ui.components.InstalledAppIcon
 import com.multiclone.app.ui.components.TossHairlineDivider
@@ -81,26 +78,15 @@ fun AppCloneScreen(
     canInstallPackages: Boolean,
     draft: SelectedCloneDraft?,
     cloneProgress: CloneProgress,
-    workProfileState: WorkProfileUiState,
-    initialSubTabIndex: Int = 0,
     onRefresh: () -> Unit,
-    onRefreshWorkProfile: () -> Unit,
     onToggleSystemApps: (Boolean) -> Unit,
     onSelectApp: (InstalledAppInfo) -> Unit,
     onUpdateTargetName: (String) -> Unit,
     onUpdateTargetPackage: (String) -> Unit,
     onStartClone: () -> Unit,
     onDismissDraft: () -> Unit,
-    onOpenInstallPermissionSettings: () -> Unit,
-    onProvisionWorkProfile: () -> Unit,
-    onOpenWorkProfileSettings: () -> Unit,
-    onOpenMultiCloneInWorkProfile: () -> Unit,
-    onOpenWorkPlayStore: (String?) -> Unit,
-    onLaunchWorkApp: (WorkProfileAppInfo) -> Unit,
-    onInstallOriginalApkIntoWork: (InstalledAppInfo) -> Unit,
-    onRemoveWorkProfile: () -> Unit
+    onOpenInstallPermissionSettings: () -> Unit
 ) {
-    var selectedSubTab by rememberSaveable(initialSubTabIndex) { mutableStateOf(initialSubTabIndex.coerceIn(0, 1)) }
     var searchQuery by rememberSaveable { mutableStateOf("") }
 
     val filteredApps = remember(apps, searchQuery) {
@@ -120,18 +106,10 @@ fun AppCloneScreen(
             .statusBarsPadding()
     ) {
         AppleLargeHeader(
-            title = if (selectedSubTab == 1) "직장 공간" else "앱 복제",
-            subtitle = if (selectedSubTab == 1) {
-                "Android 공식 프로필에서 원본 앱 사용"
-            } else {
-                "설치된 앱 ${filteredApps.size}개"
-            },
+            title = "앱 복제",
+            subtitle = "설치된 앱 ${filteredApps.size}개",
             trailing = {
-                IconButton(
-                    onClick = {
-                        if (selectedSubTab == 1) onRefreshWorkProfile() else onRefresh()
-                    }
-                ) {
+                IconButton(onClick = onRefresh) {
                     Icon(
                         imageVector = Icons.Rounded.Refresh,
                         contentDescription = "새로고침",
@@ -141,139 +119,116 @@ fun AppCloneScreen(
             }
         )
 
-        AppleSegmentedControl(
-            options = listOf("APK 복제", "직장 공간"),
-            selectedIndex = selectedSubTab,
-            onSelected = { selectedSubTab = it },
-            modifier = Modifier.padding(horizontal = 20.dp)
-        )
-
-        Spacer(modifier = Modifier.height(14.dp))
-
-        if (selectedSubTab == 1) {
-            WorkProfileContent(
-                state = workProfileState,
-                personalApps = apps,
-                onProvisionWorkProfile = onProvisionWorkProfile,
-                onOpenWorkProfileSettings = onOpenWorkProfileSettings,
-                onOpenMultiCloneInWorkProfile = onOpenMultiCloneInWorkProfile,
-                onOpenWorkPlayStore = onOpenWorkPlayStore,
-                onLaunchWorkApp = onLaunchWorkApp,
-                onInstallOriginalApkIntoWork = onInstallOriginalApkIntoWork,
-                onRemoveWorkProfile = onRemoveWorkProfile
-            )
-        } else {
-            if (!canInstallPackages) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 20.dp)
-                        .padding(bottom = 12.dp)
-                        .clip(RoundedCornerShape(18.dp))
-                        .background(AppTheme.colors.dangerTint)
-                        .clickable(onClick = onOpenInstallPermissionSettings)
-                        .padding(horizontal = 16.dp, vertical = 14.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = "앱 설치 권한을 허용해 주세요",
-                            style = MaterialTheme.typography.titleMedium,
-                            color = AppTheme.colors.danger
-                        )
-                        Spacer(modifier = Modifier.height(2.dp))
-                        Text(
-                            text = "복제한 APK를 기기에 설치하려면 권한이 필요해요.",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = AppTheme.colors.textSecondary
-                        )
-                    }
-                    Spacer(modifier = Modifier.width(10.dp))
-                    Text(
-                        text = "설정",
-                        style = MaterialTheme.typography.labelLarge,
-                        color = AppTheme.colors.danger
-                    )
-                }
-            }
-
-            Column(
+        if (!canInstallPackages) {
+            Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 20.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
+                    .padding(horizontal = 20.dp)
+                    .padding(bottom = 12.dp)
+                    .clip(RoundedCornerShape(18.dp))
+                    .background(AppTheme.colors.dangerTint)
+                    .clickable(onClick = onOpenInstallPermissionSettings)
+                    .padding(horizontal = 16.dp, vertical = 14.dp),
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                AppleSearchBar(
-                    query = searchQuery,
-                    onQueryChange = { searchQuery = it },
-                    placeholder = "앱 이름이나 패키지명으로 검색"
-                )
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 4.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
+                Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = if (includeSystemApps) "전체 앱 표시 중" else "사용자 설치 앱만 표시 중",
+                        text = "앱 설치 권한을 허용해 주세요",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = AppTheme.colors.danger
+                    )
+                    Spacer(modifier = Modifier.height(2.dp))
+                    Text(
+                        text = "복제한 APK를 기기에 설치하려면 권한이 필요해요.",
                         style = MaterialTheme.typography.bodyMedium,
-                        color = AppTheme.colors.textTertiary
-                    )
-                    Text(
-                        text = if (includeSystemApps) "시스템 앱 숨기기" else "시스템 앱 포함",
-                        style = MaterialTheme.typography.labelMedium,
-                        fontWeight = FontWeight.SemiBold,
-                        color = AppTheme.colors.accent,
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(8.dp))
-                            .clickable { onToggleSystemApps(!includeSystemApps) }
-                            .padding(horizontal = 8.dp, vertical = 4.dp)
-                    )
-                }
-            }
-
-            Spacer(modifier = Modifier.height(8.dp))
-
-            if (isLoading) {
-                Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    CircularProgressIndicator(
-                        color = AppTheme.colors.accent,
-                        strokeWidth = 3.dp
-                    )
-                }
-            } else if (filteredApps.isEmpty()) {
-                Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    Text(
-                        text = if (searchQuery.isBlank()) "표시할 앱이 없어요" else "검색 결과가 없어요",
                         color = AppTheme.colors.textSecondary
                     )
                 }
-            } else {
-                val navBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
-                LazyColumn(
-                    modifier = Modifier.fillMaxSize(),
-                    contentPadding = PaddingValues(start = 20.dp, end = 20.dp, bottom = navBottom + 102.dp)
-                ) {
-                    itemsIndexed(filteredApps, key = { _, app -> app.packageName }) { index, app ->
-                        val shape = when {
-                            filteredApps.size == 1 -> RoundedCornerShape(24.dp)
-                            index == 0 -> RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp)
-                            index == filteredApps.lastIndex -> RoundedCornerShape(bottomStart = 24.dp, bottomEnd = 24.dp)
-                            else -> RoundedCornerShape(0.dp)
-                        }
-                        Surface(
-                            color = AppTheme.colors.glassSurface,
-                            shape = shape
-                        ) {
-                            Column {
-                                InstalledAppListRow(
-                                    app = app,
-                                    onClick = { onSelectApp(app) }
-                                )
-                                if (index < filteredApps.lastIndex) {
-                                    TossHairlineDivider(startIndent = 76.dp)
-                                }
+                Spacer(modifier = Modifier.width(10.dp))
+                Text(
+                    text = "설정",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = AppTheme.colors.danger
+                )
+            }
+        }
+
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 20.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            AppleSearchBar(
+                query = searchQuery,
+                onQueryChange = { searchQuery = it },
+                placeholder = "앱 이름이나 패키지명으로 검색"
+            )
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 4.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = if (includeSystemApps) "전체 앱 표시 중" else "사용자 설치 앱만 표시 중",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = AppTheme.colors.textTertiary
+                )
+                Text(
+                    text = if (includeSystemApps) "시스템 앱 숨기기" else "시스템 앱 포함",
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    color = AppTheme.colors.accent,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(8.dp))
+                        .clickable { onToggleSystemApps(!includeSystemApps) }
+                        .padding(horizontal = 8.dp, vertical = 4.dp)
+                )
+            }
+        }
+
+        Spacer(modifier = Modifier.height(8.dp))
+
+        if (isLoading) {
+            Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                CircularProgressIndicator(
+                    color = AppTheme.colors.accent,
+                    strokeWidth = 3.dp
+                )
+            }
+        } else if (filteredApps.isEmpty()) {
+            Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                Text(
+                    text = if (searchQuery.isBlank()) "표시할 앱이 없어요" else "검색 결과가 없어요",
+                    color = AppTheme.colors.textSecondary
+                )
+            }
+        } else {
+            val navBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+            LazyColumn(
+                modifier = Modifier.fillMaxSize(),
+                contentPadding = PaddingValues(start = 20.dp, end = 20.dp, bottom = navBottom + 102.dp)
+            ) {
+                itemsIndexed(filteredApps, key = { _, app -> app.packageName }) { index, app ->
+                    val shape = when {
+                        filteredApps.size == 1 -> RoundedCornerShape(24.dp)
+                        index == 0 -> RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp)
+                        index == filteredApps.lastIndex -> RoundedCornerShape(bottomStart = 24.dp, bottomEnd = 24.dp)
+                        else -> RoundedCornerShape(0.dp)
+                    }
+                    Surface(
+                        color = AppTheme.colors.glassSurface,
+                        shape = shape
+                    ) {
+                        Column {
+                            InstalledAppListRow(
+                                app = app,
+                                onClick = { onSelectApp(app) }
+                            )
+                            if (index < filteredApps.lastIndex) {
+                                TossHairlineDivider(startIndent = 76.dp)
                             }
                         }
                     }
